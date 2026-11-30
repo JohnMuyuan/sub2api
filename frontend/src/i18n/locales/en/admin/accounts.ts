@@ -1,5 +1,7 @@
 export default {
+
     accounts: {
+      statsRead: {"failed": "Could not load usage. Please retry.", "missing": "Some account usage is missing. Please retry.", "retry": "Retry", "updated": "Updated {time}", "stale": "Showing previous data; refresh failed", "lifetimePending": "Updating lifetime usage", "lifetimeStale": "Lifetime usage is stale", "lifetimeUnknown": "Lifetime usage unavailable"},
       domesticRouteAutoSchedule: 'Automatic scheduling by domestic model route latency',
       domesticRouteAutoScheduleHint: 'Sends a short streaming request over this account’s route every hour. Upstream charges may apply. A first text under 3 seconds enables scheduling. A slower response, timeout or upstream failure pauses scheduling. Paused accounts are tested again.',
       platformSwitch: {
@@ -278,6 +280,8 @@ export default {
         probe: 'Query',
         probeTooltip: 'Query the provider quota endpoint for 5-hour / weekly rolling window usage',
         balanceProbeTooltip: 'Query the provider balance endpoint for the account balance',
+        balanceSnapshot: 'Saved balance',
+        balanceSnapshotTooltip: 'Saved balance snapshot; may be outdated or belong to a previous endpoint. Query is unavailable for unverified custom endpoints.',
         balanceLow: 'Insufficient balance',
         noBalanceEndpoint: 'This platform has no balance query endpoint',
       },
@@ -596,6 +600,7 @@ export default {
       subscriptionExpires: 'Expires',
       // Capacity status tooltips
       capacity: {
+        concurrencyUnavailable: 'Current concurrency is unavailable. Refresh to retry.',
         windowCost: {
           blocked: '5h window cost exceeded, account scheduling paused',
           stickyOnly: '5h window cost at threshold, only sticky sessions allowed',
@@ -2318,6 +2323,8 @@ export default {
         todayRequests: 'Today Requests',
         todayTokens: 'Today Tokens',
         todayCost: 'Today Cost',
+        upstreamErrors: 'Upstream Errors',
+        totalUpstreamErrors: '30-Day Upstream Errors',
         usageTrend: '30-Day Cost & Request Trend',
         noData: 'No usage data available for this account'
       },
