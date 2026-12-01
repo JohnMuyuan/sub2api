@@ -66,6 +66,9 @@ type AdminService interface {
 	ClearGroupUserDeniedModels(ctx context.Context, groupID int64) error
 	BatchSetGroupUserDeniedModels(ctx context.Context, groupID int64, entries []GroupUserDeniedModelsInput) error
 	UpdateGroupSortOrders(ctx context.Context, updates []GroupSortOrderUpdate) error
+	AddAccountsToGroup(ctx context.Context, groupID int64, accountIDs []int64) (*GroupAccountMutationResult, error)
+	RemoveAccountsFromGroup(ctx context.Context, groupID int64, accountIDs []int64) (*GroupAccountMutationResult, error)
+	BulkUpdateGroups(ctx context.Context, input *BulkUpdateGroupsInput) (*BulkUpdateGroupsResult, error)
 
 	// API Key management (admin)
 	AdminUpdateAPIKeyGroupID(ctx context.Context, keyID int64, groupID *int64) (*AdminUpdateAPIKeyGroupIDResult, error)
@@ -342,6 +345,8 @@ type CreateGroupInput struct {
 	ProfitSafetyBuffer   *float64
 	// 从指定分组复制账号（创建分组后在同一事务内绑定）
 	CopyAccountsFromGroupIDs []int64
+	// 创建分组时直接绑定的账号 ID 列表
+	AccountIDs []int64
 }
 
 type UpdateGroupInput struct {

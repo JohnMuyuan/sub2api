@@ -926,6 +926,8 @@ export interface CreateGroupRequest {
   require_privacy_set?: boolean
   // 从指定分组复制账号
   copy_accounts_from_group_ids?: number[]
+  // 创建分组时直接绑定的账号 ID 列表
+  account_ids?: number[]
 }
 
 export interface UpdateGroupRequest {

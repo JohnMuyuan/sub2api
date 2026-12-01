@@ -538,6 +538,96 @@ export async function getCapacitySummary(): Promise<
   return data
 }
 
+export interface GroupAccountMutationResult {
+  group_id: number
+  affected_count: number
+  account_count: number
+  active_account_count: number
+}
+
+export type BulkGroupModelAllowlistMode = 'replace' | 'add' | 'remove' | 'disable'
+
+export interface BulkGroupModelAllowlistInput {
+  mode: BulkGroupModelAllowlistMode
+  models?: string[]
+}
+
+export interface BulkUpdateGroupsRequest {
+  group_ids: number[]
+  model_allowlist?: BulkGroupModelAllowlistInput
+  add_account_ids?: number[]
+  remove_account_ids?: number[]
+}
+
+export interface BulkUpdateGroupResultItem {
+  group_id: number
+  group_name?: string
+  success: boolean
+  error?: string
+}
+
+export interface BulkUpdateGroupsResult {
+  success: number
+  failed: number
+  success_ids: number[]
+  failed_ids: number[]
+  results: BulkUpdateGroupResultItem[]
+}
+
+/**
+ * Add one or more accounts to a group
+ */
+export async function addAccounts(
+  groupId: number,
+  accountIds: number[]
+): Promise<GroupAccountMutationResult> {
+  const { data } = await apiClient.post<GroupAccountMutationResult>(
+    `/admin/groups/${groupId}/accounts`,
+    { account_ids: accountIds }
+  )
+  return data
+}
+
+/**
+ * Remove one or more accounts from a group
+ */
+export async function removeAccounts(
+  groupId: number,
+  accountIds: number[]
+): Promise<GroupAccountMutationResult> {
+  const { data } = await apiClient.post<GroupAccountMutationResult>(
+    `/admin/groups/${groupId}/accounts/remove`,
+    { account_ids: accountIds }
+  )
+  return data
+}
+
+/**
+ * Remove a single account from a group
+ */
+export async function removeAccount(
+  groupId: number,
+  accountId: number
+): Promise<GroupAccountMutationResult> {
+  const { data } = await apiClient.delete<GroupAccountMutationResult>(
+    `/admin/groups/${groupId}/accounts/${accountId}`
+  )
+  return data
+}
+
+/**
+ * Bulk update groups (model allowlist and/or account bindings)
+ */
+export async function bulkUpdate(
+  payload: BulkUpdateGroupsRequest
+): Promise<BulkUpdateGroupsResult> {
+  const { data } = await apiClient.post<BulkUpdateGroupsResult>(
+    '/admin/groups/bulk-update',
+    payload
+  )
+  return data
+}
+
 export const groupsAPI = {
   getAntiDistillation,
   saveAntiDistillation,
@@ -571,7 +661,11 @@ export const groupsAPI = {
   clearGroupUserDeniedModels,
   updateSortOrder,
   getUsageSummary,
-  getCapacitySummary
+  getCapacitySummary,
+  addAccounts,
+  removeAccounts,
+  removeAccount,
+  bulkUpdate
 }
 
 export default groupsAPI

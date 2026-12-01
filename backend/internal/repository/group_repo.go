@@ -1234,6 +1234,59 @@ func (r *groupRepository) BindAccountsToGroup(ctx context.Context, groupID int64
 	return nil
 }
 
+// UnbindAccountsFromGroup 从指定分组批量解绑账号（保留这些账号在其他分组的绑定以及其他账号在本分组的优先级/模型限制）
+func (r *groupRepository) UnbindAccountsFromGroup(ctx context.Context, groupID int64, accountIDs []int64) (int64, error) {
+	accountIDs = uniquePositiveInt64s(accountIDs)
+	if groupID <= 0 || len(accountIDs) == 0 {
+		return 0, nil
+	}
+
+	tx, err := r.client.Tx(ctx)
+	if err != nil && !errors.Is(err, dbent.ErrTxStarted) {
+		return 0, err
+	}
+	exec := sqlExecutor(r.client)
+	if tx != nil {
+		defer func() { _ = tx.Rollback() }()
+		exec = tx.Client()
+	}
+	if err := lockLiveGroups(ctx, exec, []int64{groupID}); err != nil {
+		return 0, err
+	}
+
+	res, err := exec.ExecContext(
+		ctx,
+		`DELETE FROM account_groups WHERE group_id = $1 AND account_id = ANY($2)`,
+		groupID,
+		pq.Array(accountIDs),
+	)
+	if err != nil {
+		return 0, err
+	}
+	affected, _ := res.RowsAffected()
+
+	if tx != nil {
+		if err := tx.Commit(); err != nil {
+			return 0, err
+		}
+	}
+
+	if affected > 0 {
+		if err := enqueueSchedulerOutbox(ctx, r.sql, service.SchedulerOutboxEventGroupChanged, nil, &groupID, nil); err != nil {
+			logger.LegacyPrintf("repository.group", "[SchedulerOutbox] enqueue unbind accounts from group failed: group=%d err=%v", groupID, err)
+		}
+		payload := map[string]any{
+			"account_ids": accountIDs,
+			"group_ids":   []int64{groupID},
+		}
+		if err := enqueueSchedulerOutbox(ctx, r.sql, service.SchedulerOutboxEventAccountBulkChanged, nil, nil, payload); err != nil {
+			logger.LegacyPrintf("repository.group", "[SchedulerOutbox] enqueue unbind accounts bulk change failed: group=%d err=%v", groupID, err)
+		}
+	}
+
+	return affected, nil
+}
+
 // UpdateSortOrders 批量更新分组排序
 func (r *groupRepository) UpdateSortOrders(ctx context.Context, updates []service.GroupSortOrderUpdate) error {
 	if len(updates) == 0 {

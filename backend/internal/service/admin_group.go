@@ -574,6 +574,27 @@ func (s *adminServiceImpl) CreateGroup(ctx context.Context, input *CreateGroupIn
 		}
 	}
 
+	// 如果指定了直接绑定的账号 ID，在创建分组前校验存在性与平台/OAuth 兼容性。
+	explicitAccountIDs := uniquePositiveGroupInt64s(input.AccountIDs)
+	if len(explicitAccountIDs) > 0 {
+		if s.accountRepo == nil {
+			return nil, infraerrors.ServiceUnavailable("ACCOUNT_REPOSITORY_UNAVAILABLE", "account repository is not configured")
+		}
+		accounts, err := s.accountRepo.GetByIDs(ctx, explicitAccountIDs)
+		if err != nil {
+			return nil, fmt.Errorf("failed to fetch accounts to bind: %w", err)
+		}
+		previewGroup := &Group{
+			ID:               1, // 非零占位，便于 gateway 账号校验通过
+			Name:             input.Name,
+			Platform:         platform,
+			RequireOAuthOnly: input.RequireOAuthOnly,
+		}
+		if err := validateAccountsForGroupBinding(previewGroup, explicitAccountIDs, accounts); err != nil {
+			return nil, err
+		}
+	}
+
 	// 白名单在创建路径同样收口：开启但为空、通配位置非法都会 400。
 	modelAllowlist, err := normalizeGroupModelAllowlist(input.ModelAllowlist)
 	if err != nil {
@@ -681,12 +702,13 @@ func (s *adminServiceImpl) CreateGroup(ctx context.Context, input *CreateGroupIn
 		accountIDsToCopy = filtered
 	}
 
-	// 如果有需要复制的账号，绑定到新分组
-	if len(accountIDsToCopy) > 0 {
-		if err := s.groupRepo.BindAccountsToGroup(ctx, group.ID, accountIDsToCopy); err != nil {
+	// 合并从分组复制的账号与直接选择的账号（去重保序）并绑定到新分组
+	finalAccountIDs := mergeUniquePositiveGroupInt64s(accountIDsToCopy, explicitAccountIDs)
+	if len(finalAccountIDs) > 0 {
+		if err := s.groupRepo.BindAccountsToGroup(ctx, group.ID, finalAccountIDs); err != nil {
 			return nil, fmt.Errorf("failed to bind accounts to new group: %w", err)
 		}
-		group.AccountCount = int64(len(accountIDsToCopy))
+		group.AccountCount = int64(len(finalAccountIDs))
 	}
 
 	return group, nil

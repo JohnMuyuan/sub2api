@@ -778,6 +778,35 @@ func (s *stubAdminService) UpdateGroupSortOrders(ctx context.Context, updates []
 	return nil
 }
 
+func (s *stubAdminService) AddAccountsToGroup(ctx context.Context, groupID int64, accountIDs []int64) (*service.GroupAccountMutationResult, error) {
+	return &service.GroupAccountMutationResult{
+		GroupID:            groupID,
+		AffectedCount:      int64(len(accountIDs)),
+		AccountCount:       int64(len(accountIDs)),
+		ActiveAccountCount: int64(len(accountIDs)),
+	}, nil
+}
+
+func (s *stubAdminService) RemoveAccountsFromGroup(ctx context.Context, groupID int64, accountIDs []int64) (*service.GroupAccountMutationResult, error) {
+	return &service.GroupAccountMutationResult{
+		GroupID:       groupID,
+		AffectedCount: int64(len(accountIDs)),
+	}, nil
+}
+
+func (s *stubAdminService) BulkUpdateGroups(ctx context.Context, input *service.BulkUpdateGroupsInput) (*service.BulkUpdateGroupsResult, error) {
+	results := make([]service.BulkUpdateGroupResultItem, 0, len(input.GroupIDs))
+	for _, id := range input.GroupIDs {
+		results = append(results, service.BulkUpdateGroupResultItem{GroupID: id, Success: true})
+	}
+	return &service.BulkUpdateGroupsResult{
+		Success:    len(input.GroupIDs),
+		SuccessIDs: append([]int64(nil), input.GroupIDs...),
+		FailedIDs:  []int64{},
+		Results:    results,
+	}, nil
+}
+
 func (s *stubAdminService) AdminUpdateAPIKeyGroupID(ctx context.Context, keyID int64, groupID *int64) (*service.AdminUpdateAPIKeyGroupIDResult, error) {
 	for i := range s.apiKeys {
 		if s.apiKeys[i].ID == keyID {

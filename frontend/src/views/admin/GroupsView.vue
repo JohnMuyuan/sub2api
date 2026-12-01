@@ -116,19 +116,44 @@
       </template>
 
       <template #table>
+        <GroupBulkActionsBar
+          v-if="!authStore.isSimpleMode && groups.length > 0"
+          :selected-ids="selectedGroupIds"
+          @select-page="selectCurrentPageGroups"
+          @clear="clearSelectedGroups"
+          @bulk-models="openBulkEditModal('models')"
+          @bulk-accounts="openBulkEditModal('accounts')"
+        />
         <DataTable
           :columns="columns"
           :data="groups"
           :loading="loading"
+          row-key="id"
+          :selectable="!authStore.isSimpleMode"
+          :selected-keys="selectedGroupIds"
           :server-side-sort="true"
           default-sort-key="sort_order"
           default-sort-order="asc"
+          @update:selected-keys="handleSelectedGroupsChange"
           @sort="handleSort"
         >
           <template #cell-name="{ value, row }">
             <span class="font-medium text-gray-900 dark:text-white">{{
               value
             }}</span>
+            <button
+              v-if="!authStore.isSimpleMode && row.model_allowlist?.enabled"
+              type="button"
+              data-testid="group-model-allowlist-badge"
+              class="badge badge-primary ml-2 cursor-pointer transition-opacity hover:opacity-80"
+              @click="handleModelAllowlist(row)"
+            >
+              {{
+                t("admin.groups.modelAllowlist.badgeRestricted", {
+                  count: row.model_allowlist.models?.length || 0,
+                })
+              }}
+            </button>
             <span
               v-if="row.codex_cli_only"
               class="badge badge-warning ml-2"
@@ -329,6 +354,16 @@
                   >{{ t("admin.groups.accountsUnit") }}</span
                 >
               </div>
+              <button
+                type="button"
+                data-testid="group-accounts-cell-manage"
+                class="mt-1 inline-flex items-center gap-1 text-[11px] font-medium text-primary-600 hover:text-primary-700 dark:text-primary-400 dark:hover:text-primary-300"
+                :title="t('admin.groups.accountManager.manageHint')"
+                @click="handleManageAccounts(row)"
+              >
+                <Icon name="userPlus" size="xs" />
+                <span>{{ t("admin.groups.accountManager.action") }}</span>
+              </button>
             </div>
           </template>
 
@@ -400,6 +435,29 @@
               >
                 <Icon name="edit" size="sm" />
                 <span class="text-xs">{{ t("common.edit") }}</span>
+              </button>
+              <button
+                v-if="!authStore.isSimpleMode"
+                type="button"
+                data-testid="group-model-allowlist-action"
+                @click="handleModelAllowlist(row)"
+                class="flex flex-col items-center gap-0.5 rounded-lg p-1.5 text-gray-500 transition-colors hover:bg-gray-100 hover:text-indigo-600 dark:hover:bg-dark-700 dark:hover:text-indigo-400"
+              >
+                <Icon name="cpu" size="sm" />
+                <span class="text-xs">{{
+                  t("admin.groups.modelAllowlist.action")
+                }}</span>
+              </button>
+              <button
+                type="button"
+                data-testid="group-accounts-action"
+                @click="handleManageAccounts(row)"
+                class="flex flex-col items-center gap-0.5 rounded-lg p-1.5 text-gray-500 transition-colors hover:bg-gray-100 hover:text-emerald-600 dark:hover:bg-dark-700 dark:hover:text-emerald-400"
+              >
+                <Icon name="users" size="sm" />
+                <span class="text-xs">{{
+                  t("admin.groups.accountManager.action")
+                }}</span>
               </button>
               <button
                 v-if="!authStore.isSimpleMode"
@@ -541,7 +599,10 @@
             v-model="createForm.platform"
             :options="platformOptions"
             data-tour="group-form-platform"
-            @change="createForm.copy_accounts_from_group_ids = []"
+            @change="
+              createForm.copy_accounts_from_group_ids = [];
+              createForm.account_ids = [];
+            "
           />
           <p class="input-hint">{{ t("admin.groups.platformHint") }}</p>
           <QwenPlatformNotice :user-id="authStore.user?.id" />
@@ -623,6 +684,15 @@
           </select>
           <p class="input-hint">{{ t("admin.groups.copyAccounts.hint") }}</p>
         </div>
+        <!-- 直接选择账号绑定到新分组 -->
+        <GroupAccountsManager
+          v-if="!authStore.isSimpleMode"
+          mode="staged"
+          v-model="createForm.account_ids"
+          :platform="createForm.platform"
+          :require-oauth-only="createForm.require_oauth_only"
+          :active="showCreateModal"
+        />
         <template v-if="!authStore.isSimpleMode">
         <div>
           <label class="input-label">{{
@@ -815,124 +885,13 @@
         </div>
 
         <div class="border-t pt-4">
-          <div class="mb-3 flex items-center justify-between gap-3">
-            <div>
-              <label class="text-sm font-medium text-gray-700 dark:text-gray-300">
-                {{ t("admin.groups.modelAllowlist.title") }}
-              </label>
-              <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
-                {{ t("admin.groups.modelAllowlist.hint") }}
-              </p>
-            </div>
-            <Toggle v-model="createModelAllowlistState.enabled" />
-          </div>
-          <div
-            v-if="createModelAllowlistState.enabled"
-            class="overflow-hidden rounded-lg border border-gray-200 bg-gray-50/50 dark:border-dark-600 dark:bg-dark-800/40"
-          >
-            <div
-              v-if="!createModelAllowlistLoading && createModelAllowlistState.items.length > 0"
-              class="flex items-center justify-between gap-2 border-b border-gray-200 bg-gray-50 px-3 py-2 text-xs dark:border-dark-600 dark:bg-dark-800"
-            >
-              <span class="text-gray-500 dark:text-gray-400">
-                {{
-                  t("admin.groups.modelAllowlist.selectedSummary", {
-                    selected: createModelAllowlistSelectedCount,
-                    total: createModelAllowlistState.items.length,
-                  })
-                }}
-              </span>
-              <div class="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  class="rounded px-2 py-1 font-medium text-primary-600 transition-colors hover:bg-primary-50 dark:text-primary-400 dark:hover:bg-primary-900/20"
-                  @click="selectAllModelAllowlistItems(createModelAllowlistState)"
-                >
-                  {{ t("admin.groups.modelAllowlist.selectAll") }}
-                </button>
-                <button
-                  type="button"
-                  class="rounded px-2 py-1 font-medium text-gray-600 transition-colors hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-dark-700"
-                  @click="invertModelAllowlistSelection(createModelAllowlistState)"
-                >
-                  {{ t("admin.groups.modelAllowlist.invertSelection") }}
-                </button>
-              </div>
-            </div>
-            <div
-              class="max-h-64 space-y-2 overflow-y-auto p-2"
-            >
-              <p v-if="createModelAllowlistLoading" class="text-xs text-gray-500 dark:text-gray-400">
-                {{ t("admin.groups.modelAllowlist.loading") }}
-              </p>
-              <p
-                v-else-if="createModelAllowlistState.items.length === 0"
-                class="text-xs text-gray-500 dark:text-gray-400"
-              >
-                {{ t("admin.groups.modelAllowlist.empty") }}
-              </p>
-              <div
-                v-for="(item, index) in createModelAllowlistState.items"
-                :key="item.id"
-                class="flex items-center gap-2 rounded border border-gray-200 bg-white px-3 py-2 dark:border-dark-600 dark:bg-dark-800"
-              >
-                <input
-                  v-model="item.selected"
-                  type="checkbox"
-                  class="h-4 w-4 rounded border-gray-300 text-primary-600 focus:ring-primary-500"
-                />
-                <span class="min-w-0 flex-1 break-all text-sm text-gray-700 dark:text-gray-300">
-                  {{ item.id }}
-                  <span
-                    v-if="item.id.includes('*')"
-                    class="ml-1 rounded bg-primary-50 px-1.5 py-0.5 text-[10px] font-medium text-primary-600 dark:bg-primary-900/30 dark:text-primary-400"
-                  >
-                    {{ t("admin.groups.modelAllowlist.wildcardTag") }}
-                  </span>
-                </span>
-                <button
-                  type="button"
-                  :disabled="index === 0"
-                  class="rounded p-1 text-gray-400 hover:bg-gray-100 hover:text-gray-700 disabled:opacity-40 dark:hover:bg-dark-600 dark:hover:text-gray-200"
-                  @click="moveCreateModelAllowlistItem(index, index - 1)"
-                >
-                  <Icon name="arrowUp" size="sm" />
-                </button>
-                <button
-                  type="button"
-                  :disabled="index === createModelAllowlistState.items.length - 1"
-                  class="rounded p-1 text-gray-400 hover:bg-gray-100 hover:text-gray-700 disabled:opacity-40 dark:hover:bg-dark-600 dark:hover:text-gray-200"
-                  @click="moveCreateModelAllowlistItem(index, index + 1)"
-                >
-                  <Icon name="arrowDown" size="sm" />
-                </button>
-              </div>
-            </div>
-            <div class="border-t border-gray-200 px-3 py-2 dark:border-dark-600">
-              <div class="flex items-center gap-2">
-                <input
-                  v-model="createAllowlistCustomEntry"
-                  type="text"
-                  :placeholder="t('admin.groups.modelAllowlist.customPlaceholder')"
-                  class="min-w-0 flex-1 rounded border border-gray-300 bg-white px-2 py-1.5 text-sm text-gray-700 focus:border-primary-500 focus:outline-none dark:border-dark-500 dark:bg-dark-700 dark:text-gray-200"
-                  @keydown.enter.prevent="submitCreateAllowlistCustomEntry"
-                />
-                <button
-                  type="button"
-                  class="rounded bg-primary-600 px-3 py-1.5 text-sm font-medium text-white transition-colors hover:bg-primary-700"
-                  @click="submitCreateAllowlistCustomEntry"
-                >
-                  {{ t("admin.groups.modelAllowlist.addCustom") }}
-                </button>
-              </div>
-              <p
-                v-if="createAllowlistCustomErrorKey"
-                class="mt-1 text-xs text-red-500"
-              >
-                {{ t(createAllowlistCustomErrorKey) }}
-              </p>
-            </div>
-          </div>
+          <GroupModelAllowlistEditor
+            v-model:enabled="createModelAllowlistEnabled"
+            v-model:models="createModelAllowlistModels"
+            :candidates="createModelAllowlistCandidates"
+            :platform="createForm.platform"
+            :loading="createModelAllowlistLoading"
+          />
         </div>
 
         <!-- 图片生成计费配置 -->
@@ -2210,6 +2169,15 @@
           <p class="input-hint">{{ t("admin.groups.platformNotEditable") }}</p>
           <QwenPlatformNotice v-if="editForm.platform === 'qwen'" :user-id="authStore.user?.id" />
         </div>
+        <!-- 分组账号便捷管理（直接添加或删除当前分组内账号） -->
+        <GroupAccountsManager
+          mode="live"
+          :group-id="editingGroup.id"
+          :platform="editForm.platform"
+          :require-oauth-only="editForm.require_oauth_only"
+          :active="showEditModal"
+          @changed="handleEditingGroupAccountsChanged"
+        />
         <template v-if="!authStore.isSimpleMode">
         <!-- 从分组复制账号（编辑时） -->
         <div v-if="copyAccountsGroupOptionsForEdit.length > 0">
@@ -2477,124 +2445,13 @@
         </div>
 
         <div class="border-t pt-4">
-          <div class="mb-3 flex items-center justify-between gap-3">
-            <div>
-              <label class="text-sm font-medium text-gray-700 dark:text-gray-300">
-                {{ t("admin.groups.modelAllowlist.title") }}
-              </label>
-              <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
-                {{ t("admin.groups.modelAllowlist.hint") }}
-              </p>
-            </div>
-            <Toggle v-model="editModelAllowlistState.enabled" />
-          </div>
-          <div
-            v-if="editModelAllowlistState.enabled"
-            class="overflow-hidden rounded-lg border border-gray-200 bg-gray-50/50 dark:border-dark-600 dark:bg-dark-800/40"
-          >
-            <div
-              v-if="!editModelAllowlistLoading && editModelAllowlistState.items.length > 0"
-              class="flex items-center justify-between gap-2 border-b border-gray-200 bg-gray-50 px-3 py-2 text-xs dark:border-dark-600 dark:bg-dark-800"
-            >
-              <span class="text-gray-500 dark:text-gray-400">
-                {{
-                  t("admin.groups.modelAllowlist.selectedSummary", {
-                    selected: editModelAllowlistSelectedCount,
-                    total: editModelAllowlistState.items.length,
-                  })
-                }}
-              </span>
-              <div class="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  class="rounded px-2 py-1 font-medium text-primary-600 transition-colors hover:bg-primary-50 dark:text-primary-400 dark:hover:bg-primary-900/20"
-                  @click="selectAllModelAllowlistItems(editModelAllowlistState)"
-                >
-                  {{ t("admin.groups.modelAllowlist.selectAll") }}
-                </button>
-                <button
-                  type="button"
-                  class="rounded px-2 py-1 font-medium text-gray-600 transition-colors hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-dark-700"
-                  @click="invertModelAllowlistSelection(editModelAllowlistState)"
-                >
-                  {{ t("admin.groups.modelAllowlist.invertSelection") }}
-                </button>
-              </div>
-            </div>
-            <div
-              class="max-h-64 space-y-2 overflow-y-auto p-2"
-            >
-              <p v-if="editModelAllowlistLoading" class="text-xs text-gray-500 dark:text-gray-400">
-                {{ t("admin.groups.modelAllowlist.loading") }}
-              </p>
-              <p
-                v-else-if="editModelAllowlistState.items.length === 0"
-                class="text-xs text-gray-500 dark:text-gray-400"
-              >
-                {{ t("admin.groups.modelAllowlist.empty") }}
-              </p>
-              <div
-                v-for="(item, index) in editModelAllowlistState.items"
-                :key="item.id"
-                class="flex items-center gap-2 rounded border border-gray-200 bg-white px-3 py-2 dark:border-dark-600 dark:bg-dark-800"
-              >
-                <input
-                  v-model="item.selected"
-                  type="checkbox"
-                  class="h-4 w-4 rounded border-gray-300 text-primary-600 focus:ring-primary-500"
-                />
-                <span class="min-w-0 flex-1 break-all text-sm text-gray-700 dark:text-gray-300">
-                  {{ item.id }}
-                  <span
-                    v-if="item.id.includes('*')"
-                    class="ml-1 rounded bg-primary-50 px-1.5 py-0.5 text-[10px] font-medium text-primary-600 dark:bg-primary-900/30 dark:text-primary-400"
-                  >
-                    {{ t("admin.groups.modelAllowlist.wildcardTag") }}
-                  </span>
-                </span>
-                <button
-                  type="button"
-                  :disabled="index === 0"
-                  class="rounded p-1 text-gray-400 hover:bg-gray-100 hover:text-gray-700 disabled:opacity-40 dark:hover:bg-dark-600 dark:hover:text-gray-200"
-                  @click="moveEditModelAllowlistItem(index, index - 1)"
-                >
-                  <Icon name="arrowUp" size="sm" />
-                </button>
-                <button
-                  type="button"
-                  :disabled="index === editModelAllowlistState.items.length - 1"
-                  class="rounded p-1 text-gray-400 hover:bg-gray-100 hover:text-gray-700 disabled:opacity-40 dark:hover:bg-dark-600 dark:hover:text-gray-200"
-                  @click="moveEditModelAllowlistItem(index, index + 1)"
-                >
-                  <Icon name="arrowDown" size="sm" />
-                </button>
-              </div>
-            </div>
-            <div class="border-t border-gray-200 px-3 py-2 dark:border-dark-600">
-              <div class="flex items-center gap-2">
-                <input
-                  v-model="editAllowlistCustomEntry"
-                  type="text"
-                  :placeholder="t('admin.groups.modelAllowlist.customPlaceholder')"
-                  class="min-w-0 flex-1 rounded border border-gray-300 bg-white px-2 py-1.5 text-sm text-gray-700 focus:border-primary-500 focus:outline-none dark:border-dark-500 dark:bg-dark-700 dark:text-gray-200"
-                  @keydown.enter.prevent="submitEditAllowlistCustomEntry"
-                />
-                <button
-                  type="button"
-                  class="rounded bg-primary-600 px-3 py-1.5 text-sm font-medium text-white transition-colors hover:bg-primary-700"
-                  @click="submitEditAllowlistCustomEntry"
-                >
-                  {{ t("admin.groups.modelAllowlist.addCustom") }}
-                </button>
-              </div>
-              <p
-                v-if="editAllowlistCustomErrorKey"
-                class="mt-1 text-xs text-red-500"
-              >
-                {{ t(editAllowlistCustomErrorKey) }}
-              </p>
-            </div>
-          </div>
+          <GroupModelAllowlistEditor
+            v-model:enabled="editModelAllowlistEnabled"
+            v-model:models="editModelAllowlistModels"
+            :candidates="editModelAllowlistCandidates"
+            :platform="editForm.platform"
+            :loading="editModelAllowlistLoading"
+          />
         </div>
 
         <!-- 图片生成计费配置 -->
@@ -4342,6 +4199,31 @@
       @close="showUserDeniedModelsModal = false"
       @success="loadGroups"
     />
+
+    <!-- Group Quick Model Allowlist Modal -->
+    <GroupModelAllowlistModal
+      :show="showModelAllowlistModal"
+      :group="modelAllowlistGroup"
+      @close="showModelAllowlistModal = false"
+      @success="loadGroups"
+    />
+
+    <!-- Group Quick Accounts Manager Modal -->
+    <GroupAccountsModal
+      :show="showGroupAccountsModal"
+      :group="groupAccountsModalGroup"
+      @close="showGroupAccountsModal = false"
+      @changed="loadGroups"
+    />
+
+    <!-- Bulk Edit Groups Modal -->
+    <BulkEditGroupsModal
+      :show="showBulkEditModal"
+      :selected-groups="selectedGroupObjects"
+      :initial-section="bulkEditInitialSection"
+      @close="showBulkEditModal = false"
+      @success="handleBulkEditSuccess"
+    />
   </AppLayout>
 </template>
 
@@ -4391,6 +4273,12 @@ import GroupAntiDistillationSettings from "@/components/admin/group/GroupAntiDis
 import NewFeatureBadge from "@/components/common/NewFeatureBadge.vue";
 import { NEW_FEATURE_NOTICES } from "@/constants/newFeatureNotices";
 import GroupUserDeniedModelsModal from "@/components/admin/group/GroupUserDeniedModelsModal.vue";
+import GroupModelAllowlistEditor from "@/components/admin/group/GroupModelAllowlistEditor.vue";
+import GroupModelAllowlistModal from "@/components/admin/group/GroupModelAllowlistModal.vue";
+import GroupAccountsManager from "@/components/admin/group/GroupAccountsManager.vue";
+import GroupAccountsModal from "@/components/admin/group/GroupAccountsModal.vue";
+import GroupBulkActionsBar from "@/components/admin/group/GroupBulkActionsBar.vue";
+import BulkEditGroupsModal from "@/components/admin/group/BulkEditGroupsModal.vue";
 import GroupCapacityBadge from "@/components/common/GroupCapacityBadge.vue";
 import ReasoningEffortPolicyFields from "@/components/admin/group/ReasoningEffortPolicyFields.vue";
 import CodexManifestAccountsField from "@/components/admin/group/CodexManifestAccountsField.vue";
@@ -4424,15 +4312,6 @@ import {
   normalizeGroupOpenAIFast,
   supportsGroupOpenAIFast,
 } from "./groupsOpenAIFast";
-import {
-  addCustomModelAllowlistItem,
-  buildModelAllowlistConfig,
-  createModelAllowlistState as createInitialModelAllowlistState,
-  invertModelAllowlistSelection,
-  moveModelAllowlistItem,
-  selectAllModelAllowlistItems,
-  setModelAllowlistCandidates,
-} from "./groupModelAllowlist";
 import { createModelAllowlistCandidatesTracker } from "./modelAllowlistCandidates";
 import { normalizeSupportedModelScopesForPlatform } from "./groupsSupportedModelScopes";
 import {
@@ -4941,6 +4820,17 @@ const showRPMOverridesModal = ref(false);
 const rpmOverridesGroup = ref<AdminGroup | null>(null);
 const showUserDeniedModelsModal = ref(false);
 const userDeniedModelsGroup = ref<AdminGroup | null>(null);
+const showModelAllowlistModal = ref(false);
+const modelAllowlistGroup = ref<AdminGroup | null>(null);
+const showGroupAccountsModal = ref(false);
+const groupAccountsModalGroup = ref<AdminGroup | null>(null);
+const selectedGroupIds = ref<number[]>([]);
+const showBulkEditModal = ref(false);
+const bulkEditInitialSection = ref<"models" | "accounts">("models");
+const selectedGroupObjects = computed(() => {
+  const idSet = new Set(selectedGroupIds.value);
+  return groups.value.filter((g) => idSet.has(g.id));
+});
 const sortableGroups = ref<AdminGroup[]>([]);
 type ConcreteGroupPlatform = Exclude<GroupPlatform, "composite">;
 type CompositeRouteFormState = {
@@ -4976,8 +4866,12 @@ const compositeRouteForm = reactive<CompositeRouteFormState>({
 });
 const createMessagesDispatchDefaults = createDefaultMessagesDispatchFormState();
 const editMessagesDispatchDefaults = createDefaultMessagesDispatchFormState();
-const createModelAllowlistState = reactive(createInitialModelAllowlistState());
-const editModelAllowlistState = reactive(createInitialModelAllowlistState());
+const createModelAllowlistEnabled = ref(false);
+const createModelAllowlistModels = ref<string[]>([]);
+const createModelAllowlistCandidates = ref<string[]>([]);
+const editModelAllowlistEnabled = ref(false);
+const editModelAllowlistModels = ref<string[]>([]);
+const editModelAllowlistCandidates = ref<string[]>([]);
 const createModelAllowlistLoading = ref(false);
 const editModelAllowlistLoading = ref(false);
 type ReasoningEffortPolicyFieldsExpose = {
@@ -5001,40 +4895,6 @@ const createCodexManifestDefaults = (): CodexModelsManifestConfig => ({
 const editCodexManifestConfig = ref<CodexModelsManifestConfig>(createCodexManifestDefaults());
 const editCodexManifestAccountNames = ref<Record<number, string>>({});
 const modelAllowlistCandidatesTracker = createModelAllowlistCandidatesTracker();
-const createModelAllowlistSelectedCount = computed(
-  () => createModelAllowlistState.items.filter((item) => item.selected).length,
-);
-const editModelAllowlistSelectedCount = computed(
-  () => editModelAllowlistState.items.filter((item) => item.selected).length,
-);
-const createAllowlistCustomEntry = ref("");
-const editAllowlistCustomEntry = ref("");
-const createAllowlistCustomErrorKey = ref<string | null>(null);
-const editAllowlistCustomErrorKey = ref<string | null>(null);
-const submitCreateAllowlistCustomEntry = () => {
-  const error = addCustomModelAllowlistItem(
-    createModelAllowlistState,
-    createAllowlistCustomEntry.value,
-  );
-  if (error === null) {
-    createAllowlistCustomEntry.value = "";
-    createAllowlistCustomErrorKey.value = null;
-  } else {
-    createAllowlistCustomErrorKey.value = `admin.groups.modelAllowlist.errors.${error}`;
-  }
-};
-const submitEditAllowlistCustomEntry = () => {
-  const error = addCustomModelAllowlistItem(
-    editModelAllowlistState,
-    editAllowlistCustomEntry.value,
-  );
-  if (error === null) {
-    editAllowlistCustomEntry.value = "";
-    editAllowlistCustomErrorKey.value = null;
-  } else {
-    editAllowlistCustomErrorKey.value = `admin.groups.modelAllowlist.errors.${error}`;
-  }
-};
 
 const createForm = reactive({
   name: "",
@@ -5112,6 +4972,8 @@ const createForm = reactive({
   mcp_xml_inject: true,
   // 从分组复制账号
   copy_accounts_from_group_ids: [] as number[],
+  // 创建分组时直接绑定的账号 ID
+  account_ids: [] as number[],
   // 分组级 RPM 限制（每用户每分钟最大请求数；0 = 不限制）
   rpm_limit: 0 as number,
   max_reasoning_effort: "",
@@ -5315,14 +5177,16 @@ const removeEditRoutingRule = (rule: ModelRoutingRule) => {
   editModelRoutingRules.value.splice(index, 1);
 };
 
-const resetModelAllowlistState = (
-  state: typeof createModelAllowlistState,
-  config?: Parameters<typeof createInitialModelAllowlistState>[0],
-) => {
-  const fresh = createInitialModelAllowlistState(config);
-  state.enabled = fresh.enabled;
-  state.savedModels = fresh.savedModels;
-  state.items = fresh.items;
+const resetCreateModelAllowlist = () => {
+  createModelAllowlistEnabled.value = false;
+  createModelAllowlistModels.value = [];
+  createModelAllowlistCandidates.value = [];
+};
+
+const resetEditModelAllowlist = (config?: { enabled?: boolean; models?: string[] } | null) => {
+  editModelAllowlistEnabled.value = config?.enabled ?? false;
+  editModelAllowlistModels.value = [...(config?.models ?? [])];
+  editModelAllowlistCandidates.value = [];
 };
 
 const loadModelAllowlistCandidates = async (
@@ -5333,15 +5197,19 @@ const loadModelAllowlistCandidates = async (
   if (authStore.isSimpleMode) return;
   const request = { mode, groupID, platform };
   const requestID = modelAllowlistCandidatesTracker.next(request);
-  const state = mode === "create" ? createModelAllowlistState : editModelAllowlistState;
-  const loadingRef = mode === "create" ? createModelAllowlistLoading : editModelAllowlistLoading;
+  const candidatesRef =
+    mode === "create"
+      ? createModelAllowlistCandidates
+      : editModelAllowlistCandidates;
+  const loadingRef =
+    mode === "create" ? createModelAllowlistLoading : editModelAllowlistLoading;
   loadingRef.value = true;
   try {
     const models = await adminAPI.groups.getModelAllowlistCandidates(groupID, platform);
     if (!modelAllowlistCandidatesTracker.isCurrent(requestID, request)) {
       return;
     }
-    setModelAllowlistCandidates(state, models);
+    candidatesRef.value = models;
   } catch (error) {
     if (!modelAllowlistCandidatesTracker.isCurrent(requestID, request)) {
       return;
@@ -5352,14 +5220,6 @@ const loadModelAllowlistCandidates = async (
       loadingRef.value = false;
     }
   }
-};
-
-const moveCreateModelAllowlistItem = (fromIndex: number, toIndex: number) => {
-  moveModelAllowlistItem(createModelAllowlistState, fromIndex, toIndex);
-};
-
-const moveEditModelAllowlistItem = (fromIndex: number, toIndex: number) => {
-  moveModelAllowlistItem(editModelAllowlistState, fromIndex, toIndex);
 };
 
 // 将 UI 格式的路由规则转换为 API 格式
@@ -5744,6 +5604,8 @@ const loadGroups = async () => {
     );
     if (signal.aborted) return;
     groups.value = response.items;
+    const loadedIdSet = new Set(response.items.map((g) => g.id));
+    selectedGroupIds.value = selectedGroupIds.value.filter((id) => loadedIdSet.has(id));
     pagination.total = response.total;
     pagination.pages = response.pages;
     if (hasVisibleUsageSummaryConsumer.value) {
@@ -5958,12 +5820,13 @@ const closeCreateModal = () => {
   createForm.supported_model_scopes = ["claude", "gemini_text", "gemini_image"];
   createForm.mcp_xml_inject = true;
   createForm.copy_accounts_from_group_ids = [];
+  createForm.account_ids = [];
   createForm.rpm_limit = 0;
   createForm.max_reasoning_effort = "";
   createForm.max_reasoning_effort_over_limit = reasoningEffortOverLimitDowngrade;
   createForm.reasoning_effort_mappings = [];
   createReasoningEffortPolicyRef.value?.resetValidation();
-  resetModelAllowlistState(createModelAllowlistState);
+  resetCreateModelAllowlist();
   createModelRoutingRules.value = [];
 };
 
@@ -6038,8 +5901,8 @@ const handleCreateGroup = async () => {
   if (!validateGroupReasoningMultipliers(createForm.model_pricing)) return;
   // 模型白名单：开启且没有任何条目时阻止提交，与后端 400 对齐。
   if (
-    createModelAllowlistState.enabled &&
-    createModelAllowlistSelectedCount.value === 0
+    createModelAllowlistEnabled.value &&
+    createModelAllowlistModels.value.length === 0
   ) {
     appStore.showError(t("admin.groups.modelAllowlist.emptySelectionError"));
     return;
@@ -6091,7 +5954,10 @@ const handleCreateGroup = async () => {
       model_routing: convertRoutingRulesToApiFormat(
         createModelRoutingRules.value,
       ),
-      model_allowlist: buildModelAllowlistConfig(createModelAllowlistState),
+      model_allowlist: {
+        enabled: createModelAllowlistEnabled.value,
+        models: [...createModelAllowlistModels.value],
+      },
       // 创建时固定账号 manifest 固定发送关闭状态（后端创建路径禁止开启）
       codex_models_manifest_config: createCodexManifestDefaults(),
       supported_model_scopes: normalizeSupportedModelScopesForPlatform(
@@ -6298,7 +6164,7 @@ const handleEdit = async (group: AdminGroup) => {
     group.reasoning_effort_mappings,
     group.platform,
   );
-  resetModelAllowlistState(editModelAllowlistState, group.model_allowlist);
+  resetEditModelAllowlist(group.model_allowlist);
   // 固定账号 manifest 配置：回显配置并异步解析已存账号名称（失败显示 #<id>）
   const savedCodexManifestConfig =
     group.codex_models_manifest_config ?? createCodexManifestDefaults();
@@ -6368,7 +6234,7 @@ const closeEditModal = () => {
   editForm.audio_stt_price_per_hour = null;
   resetMessagesDispatchFormState(editForm);
   editForm.allow_live = false;
-  resetModelAllowlistState(editModelAllowlistState);
+  resetEditModelAllowlist();
   editCodexManifestConfig.value = createCodexManifestDefaults();
   editCodexManifestAccountNames.value = {};
   editCodexManifestRef.value?.resetValidation?.();
@@ -6393,8 +6259,8 @@ const handleUpdateGroup = async () => {
   if (!validateGroupReasoningMultipliers(editForm.model_pricing)) return;
   // 模型白名单：开启且没有任何条目时阻止提交，与后端 400 对齐。
   if (
-    editModelAllowlistState.enabled &&
-    editModelAllowlistSelectedCount.value === 0
+    editModelAllowlistEnabled.value &&
+    editModelAllowlistModels.value.length === 0
   ) {
     appStore.showError(t("admin.groups.modelAllowlist.emptySelectionError"));
     return;
@@ -6456,7 +6322,10 @@ const handleUpdateGroup = async () => {
       model_routing: convertRoutingRulesToApiFormat(
         editModelRoutingRules.value,
       ),
-      model_allowlist: buildModelAllowlistConfig(editModelAllowlistState),
+      model_allowlist: {
+        enabled: editModelAllowlistEnabled.value,
+        models: [...editModelAllowlistModels.value],
+      },
       // 非 openai 平台提交关闭状态，与后端归一化一致
       codex_models_manifest_config:
         editForm.platform === "openai"
@@ -6601,6 +6470,56 @@ const handleRPMOverrides = (group: AdminGroup) => {
 const handleUserDeniedModels = (group: AdminGroup) => {
   userDeniedModelsGroup.value = group;
   showUserDeniedModelsModal.value = true;
+};
+
+const handleModelAllowlist = (group: AdminGroup) => {
+  modelAllowlistGroup.value = group;
+  showModelAllowlistModal.value = true;
+};
+
+const handleManageAccounts = (group: AdminGroup) => {
+  groupAccountsModalGroup.value = group;
+  showGroupAccountsModal.value = true;
+};
+
+const handleEditingGroupAccountsChanged = (stats: {
+  accountCount: number;
+  activeAccountCount: number;
+}) => {
+  if (!editingGroup.value) return;
+  const targetId = editingGroup.value.id;
+  const found = groups.value.find((g) => g.id === targetId);
+  if (found) {
+    found.account_count = stats.accountCount;
+    found.active_account_count = stats.activeAccountCount;
+  }
+  loadModelAllowlistCandidates("edit", targetId, editForm.platform);
+  loadGroups();
+};
+
+const handleSelectedGroupsChange = (keys: Array<string | number>) => {
+  selectedGroupIds.value = keys
+    .map((key) => Number(key))
+    .filter((id) => Number.isFinite(id) && id > 0);
+};
+
+const selectCurrentPageGroups = () => {
+  selectedGroupIds.value = groups.value.map((g) => g.id);
+};
+
+const clearSelectedGroups = () => {
+  selectedGroupIds.value = [];
+};
+
+const openBulkEditModal = (section: "models" | "accounts") => {
+  if (selectedGroupIds.value.length === 0) return;
+  bulkEditInitialSection.value = section;
+  showBulkEditModal.value = true;
+};
+
+const handleBulkEditSuccess = () => {
+  selectedGroupIds.value = [];
+  loadGroups();
 };
 
 const handleDuplicate = async (group: AdminGroup) => {
@@ -6894,7 +6813,7 @@ watch(
     }
     createForm.allow_image_generation = defaultAllowImageGenerationForPlatform(newVal);
     resetDisabledBatchImagePricing(createForm);
-    resetModelAllowlistState(createModelAllowlistState);
+    resetCreateModelAllowlist();
     loadModelAllowlistCandidates("create", 0, newVal);
   },
 );
@@ -6952,7 +6871,7 @@ watch(
     }
     resetDisabledBatchImagePricing(editForm);
     if (editingGroup.value) {
-      resetModelAllowlistState(editModelAllowlistState, editForm.platform === editingGroup.value.platform ? editingGroup.value.model_allowlist : undefined);
+      resetEditModelAllowlist(editForm.platform === editingGroup.value.platform ? editingGroup.value.model_allowlist : undefined);
       loadModelAllowlistCandidates("edit", editingGroup.value.id, newVal);
     }
   },

@@ -263,6 +263,8 @@ type CreateGroupRequest struct {
 	ReasoningEffortMappings []service.ReasoningEffortMapping `json:"reasoning_effort_mappings"`
 	// 从指定分组复制账号（创建后自动绑定）
 	CopyAccountsFromGroupIDs []int64 `json:"copy_accounts_from_group_ids"`
+	// 创建分组时直接绑定的账号 ID 列表
+	AccountIDs []int64 `json:"account_ids"`
 }
 
 // UpdateGroupRequest represents update group request
@@ -764,6 +766,7 @@ func (h *GroupHandler) Create(c *gin.Context) {
 		MaxReasoningEffortOverLimit:     req.MaxReasoningEffortOverLimit,
 		ReasoningEffortMappings:         req.ReasoningEffortMappings,
 		CopyAccountsFromGroupIDs:        req.CopyAccountsFromGroupIDs,
+		AccountIDs:                      req.AccountIDs,
 	})
 	if err != nil {
 		response.ErrorFrom(c, err)
@@ -1246,4 +1249,104 @@ func (h *GroupHandler) UpdateSortOrder(c *gin.Context) {
 	}
 
 	response.Success(c, gin.H{"message": "Sort order updated successfully"})
+}
+
+// GroupAccountsMutationRequest represents adding or removing accounts in a group.
+type GroupAccountsMutationRequest struct {
+	AccountIDs []int64 `json:"account_ids" binding:"required,min=1"`
+}
+
+// AddAccounts binds one or more accounts to a group.
+// POST /api/v1/admin/groups/:id/accounts
+func (h *GroupHandler) AddAccounts(c *gin.Context) {
+	groupID, ok := parsePositiveIDParam(c, "id")
+	if !ok {
+		return
+	}
+	var req GroupAccountsMutationRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "Invalid request: "+err.Error())
+		return
+	}
+
+	result, err := h.adminService.AddAccountsToGroup(c.Request.Context(), groupID, req.AccountIDs)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, result)
+}
+
+// RemoveAccounts unbinds one or more accounts from a group.
+// POST /api/v1/admin/groups/:id/accounts/remove
+func (h *GroupHandler) RemoveAccounts(c *gin.Context) {
+	groupID, ok := parsePositiveIDParam(c, "id")
+	if !ok {
+		return
+	}
+	var req GroupAccountsMutationRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "Invalid request: "+err.Error())
+		return
+	}
+
+	result, err := h.adminService.RemoveAccountsFromGroup(c.Request.Context(), groupID, req.AccountIDs)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, result)
+}
+
+// RemoveAccount unbinds a single account from a group.
+// DELETE /api/v1/admin/groups/:id/accounts/:account_id
+func (h *GroupHandler) RemoveAccount(c *gin.Context) {
+	groupID, ok := parsePositiveIDParam(c, "id")
+	if !ok {
+		return
+	}
+	accountID, ok := parsePositiveIDParam(c, "account_id")
+	if !ok {
+		return
+	}
+
+	result, err := h.adminService.RemoveAccountsFromGroup(c.Request.Context(), groupID, []int64{accountID})
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, result)
+}
+
+// BulkUpdateGroupsRequest represents the payload for bulk updating groups.
+type BulkUpdateGroupsRequest struct {
+	GroupIDs         []int64                               `json:"group_ids" binding:"required,min=1"`
+	ModelAllowlist   *service.BulkGroupModelAllowlistInput `json:"model_allowlist"`
+	AddAccountIDs    []int64                               `json:"add_account_ids"`
+	RemoveAccountIDs []int64                               `json:"remove_account_ids"`
+}
+
+// BulkUpdate updates model allowlists and/or account memberships for multiple groups at once.
+// POST /api/v1/admin/groups/bulk-update
+func (h *GroupHandler) BulkUpdate(c *gin.Context) {
+	if h.rejectUnsupportedSimpleModeOperation(c, "advanced") {
+		return
+	}
+	var req BulkUpdateGroupsRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "Invalid request: "+err.Error())
+		return
+	}
+
+	result, err := h.adminService.BulkUpdateGroups(c.Request.Context(), &service.BulkUpdateGroupsInput{
+		GroupIDs:         req.GroupIDs,
+		ModelAllowlist:   req.ModelAllowlist,
+		AddAccountIDs:    req.AddAccountIDs,
+		RemoveAccountIDs: req.RemoveAccountIDs,
+	})
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, result)
 }
