@@ -277,8 +277,14 @@ func (s *OpenAIGatewayService) ParseOpenAIImagesRequest(c *gin.Context, body []b
 
 func parseOpenAIImagesJSONRequest(body []byte, req *OpenAIImagesRequest) error {
 	if modelResult := gjson.GetBytes(body, "model"); modelResult.Exists() {
+		if modelResult.Type != gjson.String {
+			return fmt.Errorf("model must be a non-empty string")
+		}
 		req.Model = strings.TrimSpace(modelResult.String())
-		req.ExplicitModel = req.Model != ""
+		if req.Model == "" {
+			return fmt.Errorf("model is required")
+		}
+		req.ExplicitModel = true
 	}
 	req.Prompt = strings.TrimSpace(gjson.GetBytes(body, "prompt").String())
 
@@ -457,8 +463,11 @@ func parseOpenAIImagesMultipartRequest(body []byte, contentType string, req *Ope
 		value := strings.TrimSpace(string(data))
 		switch name {
 		case "model":
+			if value == "" {
+				return fmt.Errorf("model is required")
+			}
 			req.Model = value
-			req.ExplicitModel = value != ""
+			req.ExplicitModel = true
 		case "prompt":
 			req.Prompt = value
 		case "size":
@@ -1124,8 +1133,8 @@ func (s *OpenAIGatewayService) handleOpenAIImagesNonStreamingResponse(
 	body = s.backfillOpenAIImagesB64JSON(ctx, account, parsed, body)
 	responseheaders.WriteFilteredHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
 	contentType := "application/json"
-	if s.cfg != nil && !s.cfg.Security.ResponseHeaders.Enabled {
-		if upstreamType := resp.Header.Get("Content-Type"); upstreamType != "" {
+	if s.cfg == nil || !s.cfg.Security.ResponseHeaders.Enabled {
+		if upstreamType := strings.TrimSpace(resp.Header.Get("Content-Type")); upstreamType != "" {
 			contentType = upstreamType
 		}
 	}

@@ -60,20 +60,47 @@ func (e *OpenAIImagesModelError) Error() string {
 	return fmt.Sprintf("images endpoint requires an image model, got %q", e.Model)
 }
 
+func isOpenAIImagesEndpoint(endpoint string) bool {
+	return endpoint == openAIImagesGenerationsEndpoint || endpoint == openAIImagesEditsEndpoint
+}
+
 func (r *OpenAIImagesRequest) needsExtraImageAuthorization(channelModel string) bool {
 	return validateCompatibleImagesModel(r.Model) != nil ||
 		(strings.TrimSpace(channelModel) != "" && validateCompatibleImagesModel(channelModel) != nil)
 }
 
-// ValidateAccountModels checks the complete chain against one account. Existing
-// composite aliases for built-in models retain their behavior; introducing a
-// custom model also requires explicit approval of the original public alias.
+// ValidateAccountModels checks the complete chain against one account.
+// OpenAI-compatible API-key accounts forward /v1/images/generations and
+// /v1/images/edits directly without protocol conversion, so mapped or custom
+// model names are not blocked by a hardcoded local image-model whitelist;
+// authorization is enforced by group/account model support (model_mapping /
+// allowlist) and final model validation is left to the upstream.
+// Protocol-converting accounts (OAuth/SetupToken) remain strictly gated to
+// native OpenAI image models.
 func (r *OpenAIImagesRequest) ValidateAccountModels(account *Account, channelModel string) error {
 	if account == nil {
 		return &OpenAIImagesModelError{Model: r.Model}
 	}
 	requestModel := firstNonEmptyString(strings.TrimSpace(channelModel), r.Model)
+	if requestModel == "" {
+		return &OpenAIImagesModelError{}
+	}
 	upstreamModel := account.GetMappedModel(requestModel)
+
+	if account.IsOpenAI() && account.Type == AccountTypeAPIKey && isOpenAIImagesEndpoint(r.Endpoint) {
+		return nil
+	}
+
+	if account.IsOpenAI() && (account.Type == AccountTypeOAuth || account.Type == AccountTypeSetupToken) {
+		if err := validateOpenAIImagesModel(requestModel); err != nil {
+			return err
+		}
+		if err := validateOpenAIImagesModel(upstreamModel); err != nil {
+			return err
+		}
+		return nil
+	}
+
 	models := []string{r.Model, requestModel, upstreamModel}
 	if r.needsExtraImageAuthorization(channelModel) || validateCompatibleImagesModel(upstreamModel) != nil {
 		models = append(models, r.clientModel)
@@ -82,18 +109,16 @@ func (r *OpenAIImagesRequest) ValidateAccountModels(account *Account, channelMod
 		if model == "" || validateCompatibleImagesModel(model) == nil {
 			continue
 		}
-		if r.Endpoint == openAIImagesGenerationsEndpoint && account.AllowsExtraImageModel(model) {
-			continue
-		}
 		return &OpenAIImagesModelError{Model: model}
 	}
 	return nil
 }
 
 // ValidateImagesRouting runs before acquiring slots or writing keepalive bytes.
-// Only custom model names need this additional repository read. Authorization
-// includes active but currently unavailable accounts: lack of capacity must not
-// turn an explicitly authorized request into a model-validation error.
+// Non-native image models can only be served by OpenAI-compatible API-key
+// accounts; reject early when the group has none, while leaving per-account
+// model_mapping / supported_models checks to scheduling so unconfigured models
+// return 404 model_not_found.
 func (s *OpenAIGatewayService) ValidateImagesRouting(c *gin.Context, r *OpenAIImagesRequest, channelModel string) error {
 	if !r.needsExtraImageAuthorization(channelModel) {
 		return nil
@@ -103,7 +128,7 @@ func (s *OpenAIGatewayService) ValidateImagesRouting(c *gin.Context, r *OpenAIIm
 		invalidModel = channelModel
 	}
 	rejected := &OpenAIImagesModelError{Model: invalidModel}
-	if r.Endpoint != openAIImagesGenerationsEndpoint || s.accountRepo == nil {
+	if !isOpenAIImagesEndpoint(r.Endpoint) || s.accountRepo == nil {
 		return rejected
 	}
 	if !r.authorizationLoaded {
@@ -154,9 +179,9 @@ type imagesAuthorization struct {
 }
 
 // WithModelAuthorization keeps sticky, fallback and fresh-account selection
-// subject to the same per-account grant as ingress validation.
+// subject to the same per-account model validation as ingress and forwarding.
 func (r *OpenAIImagesRequest) WithModelAuthorization(ctx context.Context, channelModel string) context.Context {
-	if !r.needsExtraImageAuthorization(channelModel) {
+	if r == nil {
 		return ctx
 	}
 	return context.WithValue(ctx, imagesAuthorizationContextKey{}, imagesAuthorization{r, channelModel})
@@ -167,5 +192,11 @@ func extraImagesAccountRejected(ctx context.Context, account *Account) bool {
 		return false
 	}
 	policy, ok := ctx.Value(imagesAuthorizationContextKey{}).(imagesAuthorization)
-	return ok && (account == nil || account.Type != AccountTypeAPIKey || policy.request.ValidateAccountModels(account, policy.channelModel) != nil)
+	if !ok || policy.request == nil {
+		return false
+	}
+	if account == nil {
+		return true
+	}
+	return policy.request.ValidateAccountModels(account, policy.channelModel) != nil
 }

@@ -38,6 +38,19 @@ func (r *imageAuthorizationRepo) ListByPlatform(_ context.Context, _ string) ([]
 	r.reads++
 	return r.accounts, r.err
 }
+func (r *imageAuthorizationRepo) GetByID(_ context.Context, id int64) (*Account, error) {
+	for i := range r.accounts {
+		if r.accounts[i].ID == id {
+			acc := r.accounts[i]
+			return &acc, nil
+		}
+	}
+	return nil, ErrNoAvailableAccounts
+}
+func (r *imageAuthorizationRepo) GetOpenAITurnAdmission(ctx context.Context, id int64) (*Account, *Account, error) {
+	acc, err := r.GetByID(ctx, id)
+	return acc, nil, err
+}
 
 func extraImageTestAccount() Account {
 	return Account{ID: 12, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Status: StatusActive, GroupIDs: []int64{7},
@@ -87,31 +100,36 @@ func TestExtraImageModelsExplicitGrants(t *testing.T) {
 }
 
 func TestExtraImageModelsIngressAndScope(t *testing.T) {
-	for _, allowed := range []bool{true, false} {
-		a := extraImageTestAccount()
-		if !allowed {
-			a.Extra = nil
-		}
-		repo := &imageAuthorizationRepo{accounts: []Account{a}}
-		svc := &OpenAIGatewayService{accountRepo: repo}
-		c, _, body := extraImageTestContext(extraImageTestModel)
-		parsed, err := svc.ParseOpenAIImagesRequest(c, body)
-		require.Equal(t, int64(7), repo.groupID)
-		if !allowed {
-			require.ErrorContains(t, err, "images endpoint requires an image model")
-			continue
-		}
-		require.NoError(t, err)
-		require.Equal(t, OpenAIImagesCapabilityAPIKey, parsed.RequiredCapability)
-		require.NoError(t, svc.ValidateImagesRouting(c, parsed, ""))
-		require.Equal(t, 1, repo.reads, "reuse the ingress authorization snapshot within one request")
-		// No group must not inherit a different group's account grant.
-		a.GroupIDs = []int64{7}
-		repo.accounts = []Account{a}
-		c.Set("api_key", &APIKey{})
-		_, err = svc.ParseOpenAIImagesRequest(c, body)
+	// Groups with an OpenAI API-key account allow custom image models through
+	// ingress so scheduling enforces account model_mapping / supported_models.
+	a := extraImageTestAccount()
+	a.Extra = nil
+	repo := &imageAuthorizationRepo{accounts: []Account{a}}
+	svc := &OpenAIGatewayService{accountRepo: repo}
+	c, _, body := extraImageTestContext(extraImageTestModel)
+	parsed, err := svc.ParseOpenAIImagesRequest(c, body)
+	require.Equal(t, int64(7), repo.groupID)
+	require.NoError(t, err)
+	require.Equal(t, OpenAIImagesCapabilityAPIKey, parsed.RequiredCapability)
+	require.NoError(t, svc.ValidateImagesRouting(c, parsed, ""))
+	require.Equal(t, 1, repo.reads, "reuse the ingress authorization snapshot within one request")
+
+	// No group must not inherit a different group's account.
+	a.GroupIDs = []int64{7}
+	repo.accounts = []Account{a}
+	c.Set("api_key", &APIKey{})
+	_, err = svc.ParseOpenAIImagesRequest(c, body)
+	require.ErrorContains(t, err, "images endpoint requires an image model")
+
+	// Groups with only OAuth/SetupToken accounts still reject non-native models at ingress.
+	for _, typ := range []string{AccountTypeOAuth, AccountTypeSetupToken} {
+		oauthAcc := extraImageTestAccount()
+		oauthAcc.Type = typ
+		c2, _, body2 := extraImageTestContext(extraImageTestModel)
+		_, err = (&OpenAIGatewayService{accountRepo: &imageAuthorizationRepo{accounts: []Account{oauthAcc}}}).ParseOpenAIImagesRequest(c2, body2)
 		require.ErrorContains(t, err, "images endpoint requires an image model")
 	}
+
 	for _, model := range []string{"gpt-image-2", "grok-imagine", "gemini-3-pro-image", "banana-pro"} {
 		c, _, body := extraImageTestContext(model)
 		_, err := (&OpenAIGatewayService{}).ParseOpenAIImagesRequest(c, body)
@@ -121,40 +139,26 @@ func TestExtraImageModelsIngressAndScope(t *testing.T) {
 
 func TestExtraImageModelsWholeChainAndScheduling(t *testing.T) {
 	a := extraImageTestAccount()
-	a.Extra[ExtraImageModelsKey] = []string{"my-nai", "provider-image"}
+	a.Extra = nil
 	a.Credentials["model_mapping"] = map[string]any{"provider-image": extraImageTestModel, "my-nai": extraImageTestModel}
-	r := &OpenAIImagesRequest{Endpoint: openAIImagesGenerationsEndpoint, Model: "my-nai", clientModel: "my-nai"}
-	require.NoError(t, r.ValidateAccountModels(&a, "provider-image"))
-	ctx := r.WithModelAuthorization(WithOpenAIImagesEndpoint(context.Background()), "provider-image")
-	require.True(t, accountSupportsOpenAICapabilitiesForRequest(ctx, &a, "my-nai", "", OpenAIImagesCapabilityAPIKey))
-	for _, missing := range []string{"my-nai", "provider-image", extraImageTestModel} {
-		copy := a
-		copy.Extra = map[string]any{ExtraImageModelsKey: []string{}}
-		for _, model := range []string{"my-nai", "provider-image", extraImageTestModel} {
-			if model != missing {
-				copy.Extra[ExtraImageModelsKey] = append(copy.Extra[ExtraImageModelsKey].([]string), model)
-			}
+	for _, endpoint := range []string{openAIImagesGenerationsEndpoint, openAIImagesEditsEndpoint} {
+		r := &OpenAIImagesRequest{Endpoint: endpoint, Model: "my-nai", clientModel: "my-nai"}
+		require.NoError(t, r.ValidateAccountModels(&a, "provider-image"))
+		ctx := r.WithModelAuthorization(WithOpenAIImagesEndpoint(context.Background()), "provider-image")
+		require.True(t, accountSupportsOpenAICapabilitiesForRequest(ctx, &a, "my-nai", "", OpenAIImagesCapabilityAPIKey))
+		// Account without matching model_mapping is still excluded by IsModelSupported.
+		restricted := a
+		restricted.Credentials = map[string]any{"api_key": "test-key", "model_mapping": map[string]any{"other-model": "other-model"}}
+		require.False(t, accountSupportsOpenAICapabilitiesForRequest(ctx, &restricted, "my-nai", "", OpenAIImagesCapabilityAPIKey))
+		// Protocol-converting accounts (OAuth/SetupToken) remain strictly rejected.
+		for _, typ := range []string{AccountTypeOAuth, AccountTypeSetupToken} {
+			copy := a
+			copy.Type = typ
+			require.ErrorContains(t, r.ValidateAccountModels(&copy, "provider-image"), "images endpoint requires an image model")
+			require.False(t, accountSupportsOpenAICapabilitiesForRequest(ctx, &copy, "my-nai", "", OpenAIImagesCapabilityAPIKey))
+			require.False(t, copy.SupportsOpenAIImageCapability(r.RequiredCapabilityForModel("provider-image")))
 		}
-		require.ErrorContains(t, r.ValidateAccountModels(&copy, "provider-image"), missing)
-		require.False(t, accountSupportsOpenAICapabilitiesForRequest(ctx, &copy, "my-nai", "", OpenAIImagesCapabilityAPIKey))
 	}
-	for _, typ := range []string{AccountTypeOAuth, AccountTypeSetupToken} {
-		copy := a
-		copy.Type = typ
-		require.False(t, accountSupportsOpenAICapabilitiesForRequest(ctx, &copy, "my-nai", "", OpenAIImagesCapabilityAPIKey))
-		require.False(t, copy.SupportsOpenAIImageCapability(r.RequiredCapabilityForModel("provider-image")))
-	}
-	// Two accounts cannot pool their partial grants to authorize one chain.
-	aliasOnly := a
-	aliasOnly.Extra = map[string]any{ExtraImageModelsKey: []string{"my-nai"}}
-	repo := &imageAuthorizationRepo{accounts: []Account{aliasOnly, extraImageTestAccount()}}
-	c, _, _ := extraImageTestContext("my-nai")
-	err := (&OpenAIGatewayService{accountRepo: repo}).ValidateImagesRouting(c, r, extraImageTestModel)
-	require.ErrorContains(t, err, "images endpoint requires an image model")
-	// Composite resolution must retain and validate the original public name.
-	r.Model = extraImageTestModel
-	r.clientModel = "unapproved-public-alias"
-	require.ErrorContains(t, r.ValidateAccountModels(&a, ""), "unapproved-public-alias")
 }
 
 func TestExtraImageModelsForwardPreservesBodyAndOctetStreamJSON(t *testing.T) {
@@ -204,12 +208,9 @@ func TestExtraImageModelsForwardPreservesBodyAndOctetStreamJSON(t *testing.T) {
 }
 
 func TestExtraImageModelsRejectBeforeUpstream(t *testing.T) {
-	for _, typ := range []string{AccountTypeAPIKey, AccountTypeOAuth, AccountTypeSetupToken} {
+	for _, typ := range []string{AccountTypeOAuth, AccountTypeSetupToken} {
 		a := extraImageTestAccount()
 		a.Type = typ
-		if typ == AccountTypeAPIKey {
-			a.Extra = nil
-		}
 		c, _, body := extraImageTestContext(extraImageTestModel)
 		upstream := &httpUpstreamRecorder{}
 		svc := &OpenAIGatewayService{httpUpstream: upstream}
@@ -218,8 +219,9 @@ func TestExtraImageModelsRejectBeforeUpstream(t *testing.T) {
 		require.ErrorContains(t, err, "images endpoint requires an image model")
 		require.Empty(t, upstream.requests)
 	}
+	// Non-images endpoints still reject non-compatible models even on API-key accounts.
 	a := extraImageTestAccount()
-	r := &OpenAIImagesRequest{Endpoint: openAIImagesEditsEndpoint, Model: extraImageTestModel}
+	r := &OpenAIImagesRequest{Endpoint: "/v1/responses", Model: extraImageTestModel}
 	require.ErrorContains(t, r.ValidateAccountModels(&a, ""), "images endpoint requires an image model")
 }
 
@@ -246,16 +248,15 @@ func TestExtraImageModelsAuthorizationStorageFailure(t *testing.T) {
 }
 
 func TestExtraImageModelsAsyncUsesSameAuthorization(t *testing.T) {
-	for _, allowed := range []bool{false, true} {
+	for _, typ := range []string{AccountTypeOAuth, AccountTypeAPIKey} {
 		a := extraImageTestAccount()
-		if !allowed {
-			a.Extra = nil
-		}
+		a.Type = typ
+		a.Extra = nil
 		c, _, body := extraImageTestContext(extraImageTestModel)
 		c.Request.URL.Path = "/v1/images/generations/async"
 		svc := &OpenAIGatewayService{accountRepo: &imageAuthorizationRepo{accounts: []Account{a}}}
 		parsed, err := svc.ParseOpenAIImagesRequest(c, body)
-		if allowed {
+		if typ == AccountTypeAPIKey {
 			require.NoError(t, err)
 			require.Equal(t, openAIImagesGenerationsEndpoint, parsed.Endpoint)
 			require.Equal(t, OpenAIImagesCapabilityAPIKey, parsed.RequiredCapability)
@@ -265,16 +266,18 @@ func TestExtraImageModelsAsyncUsesSameAuthorization(t *testing.T) {
 	}
 }
 
-func TestExtraImageModelsAccountTestRejectsPartiallyAllowedAlias(t *testing.T) {
+func TestExtraImageModelsAccountTestAllowsMappedAPIKeyImageModel(t *testing.T) {
 	a := extraImageTestAccount()
-	a.Extra = map[string]any{ExtraImageModelsKey: []string{"my-nai"}}
-	a.Credentials["model_mapping"] = map[string]any{"my-nai": extraImageTestModel}
+	a.Extra = nil
+	a.Credentials["model_mapping"] = map[string]any{"gpt-image-2.5-sunburst": "image-1"}
 	c, recorder := newTestContext()
-	upstream := &httpUpstreamRecorder{}
+	upstream := &httpUpstreamRecorder{resp: &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"data":[{"url":"https://example.com/xxx.png"}]}`))}}
 	svc := &AccountTestService{cfg: &config.Config{}, httpUpstream: upstream}
-	require.Error(t, svc.testOpenAIAccountConnection(c, &a, "my-nai", "draw", ""))
-	require.Contains(t, recorder.Body.String(), "images endpoint requires an image model")
-	require.Empty(t, upstream.requests)
+	require.NoError(t, svc.testOpenAIAccountConnection(c, &a, "gpt-image-2.5-sunburst", "draw", ""))
+	require.Len(t, upstream.requests, 1)
+	require.Equal(t, "/v1/images/generations", upstream.lastReq.URL.Path)
+	require.Equal(t, "image-1", gjson.GetBytes(upstream.lastBody, "model").String())
+	require.Contains(t, recorder.Body.String(), `"success":true`)
 }
 
 func TestIssue765ExtraImagesCandidateAuthorization(t *testing.T) {
@@ -286,13 +289,13 @@ func TestIssue765ExtraImagesCandidateAuthorization(t *testing.T) {
 		extra    map[string]any
 		rejected bool
 	}{
-		{"exact", PlatformOpenAI, AccountTypeAPIKey, openAIImagesGenerationsEndpoint, map[string]any{ExtraImageModelsKey: []any{extraImageTestModel}}, false},
-		{"prefix", PlatformOpenAI, AccountTypeAPIKey, openAIImagesGenerationsEndpoint, map[string]any{ExtraImageModelPrefixesKey: []any{"nai-diffusion-"}}, false},
-		{"unauthorized", PlatformOpenAI, AccountTypeAPIKey, openAIImagesGenerationsEndpoint, nil, true},
+		{"apikey_generations_exact", PlatformOpenAI, AccountTypeAPIKey, openAIImagesGenerationsEndpoint, map[string]any{ExtraImageModelsKey: []any{extraImageTestModel}}, false},
+		{"apikey_generations_prefix", PlatformOpenAI, AccountTypeAPIKey, openAIImagesGenerationsEndpoint, map[string]any{ExtraImageModelPrefixesKey: []any{"nai-diffusion-"}}, false},
+		{"apikey_generations_without_extra", PlatformOpenAI, AccountTypeAPIKey, openAIImagesGenerationsEndpoint, nil, false},
+		{"apikey_edits", PlatformOpenAI, AccountTypeAPIKey, openAIImagesEditsEndpoint, nil, false},
 		{"other_platform", PlatformGemini, AccountTypeAPIKey, openAIImagesGenerationsEndpoint, map[string]any{ExtraImageModelsKey: []any{extraImageTestModel}}, true},
 		{"oauth", PlatformOpenAI, AccountTypeOAuth, openAIImagesGenerationsEndpoint, map[string]any{ExtraImageModelsKey: []any{extraImageTestModel}}, true},
 		{"setup_token", PlatformOpenAI, AccountTypeSetupToken, openAIImagesGenerationsEndpoint, map[string]any{ExtraImageModelsKey: []any{extraImageTestModel}}, true},
-		{"edits", PlatformOpenAI, AccountTypeAPIKey, openAIImagesEditsEndpoint, map[string]any{ExtraImageModelsKey: []any{extraImageTestModel}}, true},
 		{"responses", PlatformOpenAI, AccountTypeAPIKey, "/v1/responses", map[string]any{ExtraImageModelsKey: []any{extraImageTestModel}}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

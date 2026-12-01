@@ -27,14 +27,22 @@ func openAIUsageBillingModels(result *OpenAIForwardResult, fields ChannelUsageFi
 	if result.BillingModel != "" {
 		primary = strings.TrimSpace(result.BillingModel)
 	}
+	// Dedicated image endpoints prefer the client's original requested model over
+	// composite/account-mapped aliases unless a channel mapping explicitly
+	// overrides the billing source.
+	if result.ImageEndpoint && !fields.ChannelMappingApplied && result.BillingModel == "" && requested != "" {
+		primary = requested
+	}
 	if fields.BillingModelSource == BillingModelSourceChannelMapped && fields.ChannelMappedModel != "" &&
-		((fields.APIKeyMappedModel != "" && fields.ChannelMappingApplied) || fields.ChannelMappedModel != fields.OriginalModel) {
+		((fields.APIKeyMappedModel != "" && fields.ChannelMappingApplied) ||
+			(fields.ChannelMappingApplied && fields.ChannelMappedModel != fields.OriginalModel) ||
+			(!result.ImageEndpoint && fields.ChannelMappedModel != fields.OriginalModel)) {
 		primary = fields.ChannelMappedModel
 	}
 	if fields.BillingModelSource == BillingModelSourceRequested && fields.OriginalModel != "" {
 		primary = requested
 	}
-	return requested, primary, usageBillingModelCandidates(primary, result.BillingModel, channelModel, requested, result.UpstreamModel, resultModel)
+	return requested, primary, usageBillingModelCandidates(primary, result.BillingModel, requested, channelModel, result.UpstreamModel, resultModel)
 }
 
 type imageBillingModelKey struct{}
@@ -128,13 +136,13 @@ func resolveImageCountForBillingMode(c *gin.Context, fields ChannelUsageFields, 
 		return max(reported, 0)
 	}
 	if key != nil {
-		requestedModel, billingModel, _ := openAIUsageBillingModels(&OpenAIForwardResult{Model: model, UpstreamModel: upstreamModel}, fields)
-		if p := matchGroupModelPricing(key.Group, billingModel); p != nil && p.BillingMode == BillingModeImage {
-			return max(reported, 0)
-		}
-		for _, model := range []string{requestedModel, billingModel} {
-			if p := matchGroupModelPricing(key.Group, model); p != nil && p.BillingMode == BillingModeToken && p.ImageMinimumCharge != nil {
-				return max(reported, 0)
+		_, _, candidates := openAIUsageBillingModels(&OpenAIForwardResult{Model: model, UpstreamModel: upstreamModel, ImageEndpoint: true}, fields)
+		for _, candidate := range candidates {
+			if p := matchGroupModelPricing(key.Group, candidate); p != nil {
+				if p.BillingMode == BillingModeImage || (p.BillingMode == BillingModeToken && p.ImageMinimumCharge != nil) {
+					return max(reported, 0)
+				}
+				break
 			}
 		}
 	}

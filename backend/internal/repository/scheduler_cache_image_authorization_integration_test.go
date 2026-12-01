@@ -34,7 +34,7 @@ func TestIssue765ImageAuthorizationRedis(t *testing.T) {
 				issue765CheckImageAuthorization(t, want, candidates[0], "metadata")
 			}
 			check(tc)
-			if tc.allowed {
+			if tc.extraAllowed {
 				// Saving grants and revoking them must refresh a memoized candidate
 				// without a membership rebuild, including explicitly empty lists.
 				for _, update := range []struct {
@@ -49,7 +49,7 @@ func TestIssue765ImageAuthorizationRedis(t *testing.T) {
 					updated.Extra = update.extra
 					require.NoError(t, writer.SetAccount(ctx, &updated))
 					want := tc
-					want.allowed = update.allowed
+					want.extraAllowed = update.allowed
 					check(want)
 				}
 			}

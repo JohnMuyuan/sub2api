@@ -1005,8 +1005,9 @@ func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account
 			return s.sendErrorAndEnd(c, err.Error())
 		}
 	}
-	// Route to image generation test if an image model is selected.
-	if isOpenAIImageModel(testModelID) || extraImage {
+	// Route to image generation test if an image model is selected (including
+	// API-key accounts that map an image model to a third-party upstream name).
+	if isOpenAIImageModel(testModelID) || (account.Type == AccountTypeAPIKey && isOpenAIImageModel(modelID)) || extraImage {
 		imagePrompt := strings.TrimSpace(prompt)
 		if imagePrompt == "" {
 			imagePrompt = defaultOpenAIImageTestPrompt

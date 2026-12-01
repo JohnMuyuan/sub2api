@@ -11,19 +11,20 @@ import (
 )
 
 type issue765ImageCase struct {
-	name    string
-	account service.Account
-	request service.OpenAIImagesRequest
-	channel string
-	allowed bool
+	name            string
+	account         service.Account
+	request         service.OpenAIImagesRequest
+	channel         string
+	extraAllowed    bool
+	validateAllowed bool
 }
 
 func issue765ImageCases() []issue765ImageCase {
 	const model = "nano-banana-2"
 	var cases []issue765ImageCase
-	add := func(name string, extra map[string]any, allowed bool) {
+	add := func(name string, extra map[string]any, extraAllowed, validateAllowed bool) {
 		cases = append(cases, issue765ImageCase{
-			name: name, allowed: allowed,
+			name: name, extraAllowed: extraAllowed, validateAllowed: validateAllowed,
 			account: service.Account{
 				ID: 765, Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey,
 				Status: service.StatusActive, Schedulable: true, Concurrency: 2,
@@ -37,45 +38,40 @@ func issue765ImageCases() []issue765ImageCase {
 			request: service.OpenAIImagesRequest{Endpoint: "/v1/images/generations", Model: model},
 		})
 	}
-	add("exact", map[string]any{service.ExtraImageModelsKey: []string{model}}, true)
-	add("prefix", map[string]any{service.ExtraImageModelPrefixesKey: []any{"nano-banana-"}}, true)
-	add("unauthorized", nil, false)
-	add("unmatched", map[string]any{service.ExtraImageModelsKey: []string{"another-model"}}, false)
-	add("exact_is_not_prefix", map[string]any{service.ExtraImageModelsKey: []string{"nano-banana-"}}, false)
-	add("empty_prefix", map[string]any{service.ExtraImageModelPrefixesKey: []any{"", " ", 1}}, false)
-	add("wrong_type", map[string]any{service.ExtraImageModelPrefixesKey: "nano-banana-"}, false)
-	add("case_sensitive", map[string]any{service.ExtraImageModelPrefixesKey: []string{"NANO-"}}, false)
+	add("exact", map[string]any{service.ExtraImageModelsKey: []string{model}}, true, true)
+	add("prefix", map[string]any{service.ExtraImageModelPrefixesKey: []any{"nano-banana-"}}, true, true)
+	add("unauthorized_extra_still_allowed_for_apikey_images", nil, false, true)
+	add("unmatched", map[string]any{service.ExtraImageModelsKey: []string{"another-model"}}, false, true)
+	add("exact_is_not_prefix", map[string]any{service.ExtraImageModelsKey: []string{"nano-banana-"}}, false, true)
+	add("empty_prefix", map[string]any{service.ExtraImageModelPrefixesKey: []any{"", " ", 1}}, false, true)
+	add("wrong_type", map[string]any{service.ExtraImageModelPrefixesKey: "nano-banana-"}, false, true)
+	add("case_sensitive", map[string]any{service.ExtraImageModelPrefixesKey: []string{"NANO-"}}, false, true)
 	for _, platform := range []string{service.PlatformGemini, service.PlatformAnthropic} {
-		add("platform_"+platform, map[string]any{service.ExtraImageModelsKey: []string{model}}, false)
+		add("platform_"+platform, map[string]any{service.ExtraImageModelsKey: []string{model}}, false, false)
 		cases[len(cases)-1].account.Platform = platform
 	}
 	for _, typ := range []string{service.AccountTypeOAuth, service.AccountTypeSetupToken} {
-		add("type_"+typ, map[string]any{service.ExtraImageModelsKey: []string{model}}, false)
+		add("type_"+typ, map[string]any{service.ExtraImageModelsKey: []string{model}}, false, false)
 		cases[len(cases)-1].account.Type = typ
 	}
-	for _, endpoint := range []string{"/v1/images/edits", "/v1/responses", "/v1/chat/completions"} {
-		add("endpoint_"+endpoint, map[string]any{service.ExtraImageModelsKey: []string{model}}, false)
+	add("endpoint_/v1/images/edits", map[string]any{service.ExtraImageModelsKey: []string{model}}, true, true)
+	cases[len(cases)-1].request.Endpoint = "/v1/images/edits"
+	for _, endpoint := range []string{"/v1/responses", "/v1/chat/completions"} {
+		add("endpoint_"+endpoint, map[string]any{service.ExtraImageModelsKey: []string{model}}, true, false)
 		cases[len(cases)-1].request.Endpoint = endpoint
 	}
-	for _, allowed := range []bool{true, false} {
-		name := "mapping_complete"
-		grants := []string{"public-image", "provider-image", model}
-		if !allowed {
-			name, grants = "mapping_target_unauthorized", grants[:2]
-		}
-		add(name, map[string]any{service.ExtraImageModelsKey: grants}, allowed)
-		tc := &cases[len(cases)-1]
-		tc.request.Model, tc.channel = "public-image", "provider-image"
-		tc.account.Credentials["model_mapping"] = map[string]any{"provider-image": model}
-	}
+	add("mapping_complete", map[string]any{service.ExtraImageModelsKey: []string{"public-image", "provider-image", model}}, true, true)
+	cases[len(cases)-1].request.Model, cases[len(cases)-1].channel = "public-image", "provider-image"
+	cases[len(cases)-1].account.Credentials["model_mapping"] = map[string]any{"provider-image": model}
 	return cases
 }
 
 func issue765CheckImageAuthorization(t *testing.T, tc issue765ImageCase, account *service.Account, payload string) {
 	t.Helper()
 	require.NotNil(t, account)
+	require.Equal(t, tc.extraAllowed, account.AllowsExtraImageModel("nano-banana-2"), "payload=%s case=%s", payload, tc.name)
 	err := tc.request.ValidateAccountModels(account, tc.channel)
-	if tc.allowed {
+	if tc.validateAllowed {
 		var modelErr *service.OpenAIImagesModelError
 		if payload == "metadata" && errors.As(err, &modelErr) && modelErr.Model == tc.request.Model {
 			t.Errorf("ISSUE765_AUTHORIZATION_LOST payload=metadata grant=%s model=%s", tc.name, modelErr.Model)
