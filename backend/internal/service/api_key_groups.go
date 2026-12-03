@@ -266,23 +266,25 @@ func (s *APIKeyService) SelectRequestGroup(ctx context.Context, key *APIKey, mod
 			continue
 		}
 		if group.IsSubscriptionType() {
-			if s.userSubRepo == nil {
-				continue
-			}
-			sub, subErr := s.userSubRepo.GetActiveByUserIDAndGroupID(ctx, key.UserID, id)
-			if subErr != nil {
-				if !errors.Is(subErr, ErrSubscriptionNotFound) && !errors.Is(subErr, ErrSubscriptionExpired) {
-					return nil, subErr
-				}
-				continue
-			}
-			if checkBilling && subscriptions != nil {
-				// Validation adjusts expired windows in memory; normal auth performs
-				// authoritative maintenance after the group is selected.
-				copySub := *sub
-				if _, subErr := subscriptions.ValidateAndCheckLimits(&copySub, group); subErr != nil {
-					lastErr = subErr
+			if key.User == nil || !key.User.IsAdmin() {
+				if s.userSubRepo == nil {
 					continue
+				}
+				sub, subErr := s.userSubRepo.GetActiveByUserIDAndGroupID(ctx, key.UserID, id)
+				if subErr != nil {
+					if !errors.Is(subErr, ErrSubscriptionNotFound) && !errors.Is(subErr, ErrSubscriptionExpired) {
+						return nil, subErr
+					}
+					continue
+				}
+				if checkBilling && subscriptions != nil {
+					// Validation adjusts expired windows in memory; normal auth performs
+					// authoritative maintenance after the group is selected.
+					copySub := *sub
+					if _, subErr := subscriptions.ValidateAndCheckLimits(&copySub, group); subErr != nil {
+						lastErr = subErr
+						continue
+					}
 				}
 			}
 		} else {

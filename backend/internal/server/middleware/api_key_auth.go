@@ -209,7 +209,7 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 		isSubscriptionType := apiKey.Group != nil && apiKey.Group.IsSubscriptionType()
 
 		// 倍率自省和展示结果只读查询不需要订阅数据；/v1/usage 保留原行为。
-		if isSubscriptionType && subscriptionService != nil && !metadataReadRequest {
+		if isSubscriptionType && subscriptionService != nil && !metadataReadRequest && !apiKey.User.IsAdmin() {
 			sub, subErr := subscriptionService.GetActiveSubscription(
 				c.Request.Context(),
 				apiKey.User.ID,
@@ -273,7 +273,7 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 					AbortWithError(c, status, code, validateErr.Error())
 					return
 				}
-			} else {
+			} else if !apiKey.User.IsAdmin() {
 				// 非订阅模式 或 订阅模式但 subscriptionService 未注入：回退到余额检查
 				if apiKeyBalanceBelowAuthThreshold(apiKey.User.Balance, cfg) {
 					if !c.GetBool("auto_credit.attempted") {

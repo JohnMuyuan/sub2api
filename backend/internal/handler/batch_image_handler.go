@@ -310,6 +310,7 @@ func batchImageOwnerFromContext(c *gin.Context) (service.BatchImageOwner, bool) 
 		UserID:   apiKey.UserID,
 		APIKeyID: apiKey.ID,
 		GroupID:  apiKey.GroupID,
+		IsAdmin:  apiKey.User != nil && apiKey.User.IsAdmin(),
 	}, true
 }
 

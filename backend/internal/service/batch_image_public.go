@@ -80,6 +80,7 @@ type BatchImageOwner struct {
 	UserID   int64
 	APIKeyID int64
 	GroupID  *int64
+	IsAdmin  bool
 }
 
 type BatchImagePublicService struct {
@@ -1077,6 +1078,9 @@ func (s *BatchImagePublicService) resolvePricingSnapshot(ctx context.Context, ow
 	}
 	if accountMultiplier < 0 {
 		accountMultiplier = 0
+	}
+	if owner.IsAdmin {
+		groupMultiplier = 0
 	}
 	standardUnitPrice := unit * groupMultiplier * accountMultiplier
 	billableUnitPrice := standardUnitPrice * discountMultiplier

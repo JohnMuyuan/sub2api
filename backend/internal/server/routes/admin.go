@@ -22,6 +22,9 @@ func RegisterAdminRoutes(
 ) {
 	// 插件 UI 使用短时能力 URL，仅提供经过安装校验的静态资源。
 	v1.GET("/plugin-ui/:token/*path", h.Admin.Plugin.ServeUIAsset)
+	if h != nil && h.Admin != nil && h.Admin.ImageStudio != nil {
+		v1.GET("/image-studio-assets", h.Admin.ImageStudio.ServeAsset)
+	}
 
 	// 纯协议 worker 不使用管理员 JWT。它必须提供独立的高熵
 	// OPENAI_REAUTH_WORKER_TOKEN，handler 还会校验任务归属。
@@ -158,6 +161,7 @@ func RegisterAdminRoutes(
 
 		// 鹈鹕测智用户展示
 		registerPelicanShowcaseRoutes(admin, h)
+		registerImageStudioRoutes(admin, h)
 
 		// 渠道管理
 		registerChannelRoutes(admin, h)
@@ -1042,6 +1046,25 @@ func registerPelicanShowcaseRoutes(admin *gin.RouterGroup, h *handler.Handlers) 
 	admin.POST("/pelican-group-tests/:id/run", h.Admin.PelicanGroupTest.RunPlan)
 	admin.GET("/pelican-group-test-results", h.Admin.PelicanGroupTest.ListResults)
 	admin.GET("/pelican-group-test-results/:id", h.Admin.PelicanGroupTest.GetResult)
+}
+
+func registerImageStudioRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
+	if h == nil || h.Admin == nil || h.Admin.ImageStudio == nil {
+		return
+	}
+	studio := admin.Group("/image-studio")
+	studio.Use(middleware.AdminOnly())
+	{
+		studio.GET("/catalog", h.Admin.ImageStudio.GetCatalog)
+		studio.GET("/sessions", h.Admin.ImageStudio.ListSessions)
+		studio.POST("/sessions", h.Admin.ImageStudio.CreateSession)
+		studio.GET("/sessions/:id", h.Admin.ImageStudio.GetSessionDetail)
+		studio.PATCH("/sessions/:id", h.Admin.ImageStudio.UpdateSession)
+		studio.DELETE("/sessions/:id", h.Admin.ImageStudio.DeleteSession)
+		studio.DELETE("/turns/:id", h.Admin.ImageStudio.DeleteTurn)
+		studio.GET("/gallery", h.Admin.ImageStudio.ListGallery)
+		studio.POST("/generate", h.Admin.ImageStudio.Generate)
+	}
 }
 
 func registerErrorPassthroughRoutes(admin *gin.RouterGroup, h *handler.Handlers) {

@@ -1,0 +1,1184 @@
+<template>
+  <AppLayout>
+    <div class="flex h-[calc(100dvh-6.5rem)] min-h-[580px] flex-col overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-card dark:border-dark-700 dark:bg-dark-800 lg:flex-row">
+      <!-- Left Pane: Sessions & Gallery Switcher -->
+      <aside class="flex w-full shrink-0 flex-col border-b border-gray-200 bg-white dark:border-dark-700 dark:bg-dark-900/60 lg:w-72 lg:border-b-0 lg:border-r">
+        <div class="space-y-2.5 border-b border-gray-200 p-3.5 dark:border-dark-700">
+          <button type="button" class="btn btn-primary w-full" @click="handleCreateNewSession">
+            <Icon name="plus" size="sm" />
+            <span>{{ t('admin.imageStudio.newSession') }}</span>
+          </button>
+
+          <div class="tabs grid grid-cols-2">
+            <button
+              type="button"
+              class="tab flex items-center justify-center gap-1.5 py-1.5 text-xs"
+              :class="{ 'tab-active': activeView === 'chat' }"
+              @click="switchView('chat')"
+            >
+              <Icon name="chat" size="sm" />
+              <span>{{ t('admin.imageStudio.tabs.chat') }}</span>
+            </button>
+            <button
+              type="button"
+              class="tab flex items-center justify-center gap-1.5 py-1.5 text-xs"
+              :class="{ 'tab-active': activeView === 'gallery' }"
+              @click="switchView('gallery')"
+            >
+              <Icon name="grid" size="sm" />
+              <span>{{ t('admin.imageStudio.tabs.gallery') }}</span>
+            </button>
+          </div>
+
+          <div class="relative">
+            <Icon name="search" size="sm" class="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 dark:text-dark-400" />
+            <input
+              v-model="searchQuery"
+              type="search"
+              class="input py-1.5 pl-9 pr-3 text-xs"
+              :placeholder="t('admin.imageStudio.searchPlaceholder')"
+              @input="handleSearchInput"
+            />
+          </div>
+        </div>
+
+        <div class="max-h-44 flex-1 space-y-1 overflow-y-auto p-2.5 lg:max-h-none">
+          <button
+            v-for="sess in sessions"
+            :key="sess.id"
+            type="button"
+            class="flex w-full items-center gap-2.5 rounded-xl border p-2 text-left transition-colors"
+            :class="
+              activeView === 'chat' && activeSession?.id === sess.id
+                ? 'border-primary-200 bg-primary-50/80 dark:border-primary-800/60 dark:bg-primary-900/20'
+                : 'border-transparent hover:bg-gray-50 dark:hover:bg-dark-800'
+            "
+            @click="selectSession(sess.id)"
+          >
+            <div class="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-gray-200 bg-gray-100 dark:border-dark-700 dark:bg-dark-800">
+              <img v-if="sess.cover_url" :src="sess.cover_url" alt="" class="h-full w-full object-cover" loading="lazy" />
+              <Icon v-else name="sparkles" size="sm" class="text-gray-400 dark:text-dark-400" />
+            </div>
+            <div class="min-w-0 flex-1">
+              <div class="truncate text-xs font-semibold text-gray-900 dark:text-white">
+                {{ sess.title || t('admin.imageStudio.untitledSession') }}
+              </div>
+              <div class="mt-0.5 flex items-center gap-1.5 truncate text-[11px] text-gray-500 dark:text-dark-400">
+                <span>{{ t('admin.imageStudio.turnCount', { count: sess.turn_count }) }}</span>
+                <template v-if="sess.last_model || sess.model">
+                  <span>·</span>
+                  <span class="truncate">{{ sess.last_model || sess.model }}</span>
+                </template>
+              </div>
+            </div>
+          </button>
+        </div>
+
+        <div class="flex items-center justify-between border-t border-gray-200 px-3.5 py-2.5 text-[11px] text-gray-500 dark:border-dark-700 dark:text-dark-400">
+          <span class="flex items-center gap-1.5 truncate">
+            <span class="h-2 w-2 shrink-0 rounded-full bg-emerald-500"></span>
+            <span class="truncate">
+              {{ catalog.storage.s3_enabled ? t('admin.imageStudio.storageReadyS3') : t('admin.imageStudio.storageReadyLocal') }}
+            </span>
+          </span>
+        </div>
+      </aside>
+
+      <!-- Center Pane: Multi-turn Stage or Gallery -->
+      <section class="flex min-h-0 min-w-0 flex-1 flex-col bg-gray-50/70 dark:bg-dark-950/60">
+        <!-- Stage Header -->
+        <div class="flex h-12 shrink-0 items-center justify-between gap-3 border-b border-gray-200 bg-white px-4 dark:border-dark-700 dark:bg-dark-800">
+          <div class="flex min-w-0 items-center gap-2">
+            <h2 class="truncate text-sm font-semibold text-gray-900 dark:text-white">
+              {{
+                activeView === 'gallery'
+                  ? t('admin.imageStudio.tabs.gallery')
+                  : activeSession?.title || t('admin.imageStudio.newSession')
+              }}
+            </h2>
+            <span v-if="activeView === 'chat' && activeSession" class="badge badge-gray">
+              {{ t('admin.imageStudio.turnCount', { count: activeTurns.length }) }}
+            </span>
+            <span v-else-if="activeView === 'gallery'" class="badge badge-gray">
+              {{ t('admin.imageStudio.imageCountBadge', { count: galleryTotal }) }}
+            </span>
+            <span class="badge badge-success hidden sm:inline-flex">
+              {{ t('admin.imageStudio.persistedBadge') }}
+            </span>
+          </div>
+
+          <div v-if="activeView === 'chat'" class="flex shrink-0 items-center gap-2">
+            <button
+              v-if="pendingRefs.length > 0"
+              type="button"
+              class="btn btn-secondary btn-sm"
+              @click="clearPendingRefs"
+            >
+              {{ t('admin.imageStudio.clearRefs') }}
+            </button>
+            <button
+              v-if="activeSession"
+              type="button"
+              class="btn btn-ghost btn-sm text-red-600 hover:text-red-700 dark:text-red-400"
+              @click="handleDeleteActiveSession"
+            >
+              <Icon name="trash" size="sm" />
+              <span class="hidden sm:inline">{{ t('admin.imageStudio.deleteSession') }}</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Gallery View -->
+        <div v-if="activeView === 'gallery'" class="flex-1 overflow-y-auto p-4 sm:p-5">
+          <div v-if="loadingGallery" class="flex items-center justify-center py-16">
+            <span class="spinner text-primary-600"></span>
+          </div>
+          <div v-else-if="galleryItems.length === 0" class="empty-state py-16">
+            <Icon name="grid" size="xl" class="mb-3 text-gray-300 dark:text-dark-600" />
+            <div class="empty-state-title">{{ t('admin.imageStudio.emptyGalleryTitle') }}</div>
+            <div class="empty-state-description">{{ t('admin.imageStudio.emptyGalleryDesc') }}</div>
+          </div>
+          <div v-else class="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
+            <article
+              v-for="item in galleryItems"
+              :key="item.asset.asset_id"
+              class="card flex flex-col overflow-hidden"
+            >
+              <div class="group relative aspect-[4/3] overflow-hidden border-b border-gray-100 bg-gray-100 dark:border-dark-700 dark:bg-dark-900">
+                <img
+                  :src="item.asset.url"
+                  :alt="item.prompt"
+                  loading="lazy"
+                  class="h-full w-full cursor-zoom-in object-cover transition-transform duration-200 group-hover:scale-[1.02]"
+                  @click="openLightboxFromGallery(item)"
+                />
+              </div>
+              <div class="flex flex-1 flex-col gap-2 p-3">
+                <p class="line-clamp-2 text-xs text-gray-700 dark:text-gray-200">{{ item.prompt }}</p>
+                <div class="flex flex-wrap gap-1.5">
+                  <span class="badge badge-primary">{{ item.model }}</span>
+                  <span class="badge badge-gray">{{ item.aspect_ratio }} · {{ item.image_size }}</span>
+                </div>
+                <div class="mt-auto flex items-center justify-between gap-2 pt-1 text-[11px] text-gray-500 dark:text-dark-400">
+                  <span class="truncate">{{ item.account_name || item.group_name }}</span>
+                  <button
+                    type="button"
+                    class="btn btn-secondary btn-sm px-2.5 py-1 text-xs"
+                    @click="jumpToEditFromGallery(item)"
+                  >
+                    {{ t('admin.imageStudio.continueEdit') }}
+                  </button>
+                </div>
+              </div>
+            </article>
+          </div>
+        </div>
+
+        <!-- Multi-turn Chat Canvas -->
+        <template v-else>
+          <div ref="stageScrollRef" class="flex-1 space-y-5 overflow-y-auto p-4 sm:p-6">
+            <div v-if="loadingSession" class="flex items-center justify-center py-16">
+              <span class="spinner text-primary-600"></span>
+            </div>
+
+            <div v-else-if="activeTurns.length === 0 && !generating" class="empty-state py-16">
+              <Icon name="sparkles" size="xl" class="mb-3 text-primary-500/70" />
+              <div class="empty-state-title">{{ t('admin.imageStudio.emptySessionTitle') }}</div>
+              <div class="empty-state-description">{{ t('admin.imageStudio.emptySessionDesc') }}</div>
+            </div>
+
+            <div
+              v-for="(turn, idx) in activeTurns"
+              :key="turn.id"
+              class="mx-auto max-w-4xl space-y-3"
+            >
+              <!-- User Prompt Bubble -->
+              <div class="flex justify-end">
+                <div class="max-w-[85%] rounded-2xl rounded-br-sm border border-gray-200 bg-white px-4 py-3 shadow-sm dark:border-dark-700 dark:bg-dark-800">
+                  <div v-if="turn.reference_assets?.length" class="mb-2 flex flex-wrap gap-1.5">
+                    <span
+                      v-for="refAsset in turn.reference_assets"
+                      :key="refAsset.asset_id || refAsset.local_key"
+                      class="inline-flex items-center gap-1.5 rounded-lg border border-primary-200 bg-primary-50 px-2 py-1 text-xs font-medium text-primary-700 dark:border-primary-800/60 dark:bg-primary-900/20 dark:text-primary-300"
+                    >
+                      <img v-if="refAsset.url" :src="refAsset.url" alt="" class="h-5 w-5 rounded object-cover" />
+                      <span>{{ t('admin.imageStudio.referenceBadge', { label: refAsset.label || '#' }) }}</span>
+                    </span>
+                  </div>
+                  <p class="whitespace-pre-wrap text-sm leading-relaxed text-gray-900 dark:text-gray-100">{{ turn.prompt }}</p>
+                  <div class="mt-1.5 flex flex-wrap items-center gap-2 text-[11px] text-gray-400 dark:text-dark-400">
+                    <span>{{ t('admin.imageStudio.turnIndex', { index: idx + 1 }) }}</span>
+                    <span>·</span>
+                    <span>{{ turn.aspect_ratio }} · {{ turn.image_size }}</span>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Model Output Card -->
+              <div class="card p-4">
+                <div class="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+                  <div class="flex flex-wrap items-center gap-2">
+                    <span class="text-xs font-semibold text-gray-900 dark:text-white">{{ turn.model }}</span>
+                    <span v-if="turn.group_name || turn.account_name" class="badge badge-gray">
+                      {{ turn.group_name ? `${turn.group_name}${turn.account_name ? ` / ${turn.account_name}` : ''}` : turn.account_name }}
+                    </span>
+                  </div>
+                  <div class="flex items-center gap-2">
+                    <span class="inline-flex items-center gap-1 text-xs text-gray-500 dark:text-dark-400">
+                      <Icon name="clock" size="xs" />
+                      <span>{{ formatSeconds(turn.latency_ms) }}</span>
+                    </span>
+                    <button
+                      type="button"
+                      class="rounded p-1 text-gray-400 transition-colors hover:bg-gray-100 hover:text-red-500 dark:hover:bg-dark-700"
+                      :title="t('admin.imageStudio.deleteTurn')"
+                      @click="handleDeleteTurn(turn.id)"
+                    >
+                      <Icon name="trash" size="xs" />
+                    </button>
+                  </div>
+                </div>
+
+                <div
+                  v-if="turn.status === 'failed'"
+                  class="flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 px-3 py-2.5 text-xs text-red-700 dark:border-red-900/50 dark:bg-red-950/30 dark:text-red-300"
+                >
+                  <Icon name="exclamationCircle" size="sm" class="mt-0.5 shrink-0" />
+                  <span class="break-all">{{ turn.error_message }}</span>
+                </div>
+
+                <template v-else>
+                  <p v-if="turn.response_text" class="mb-3 whitespace-pre-wrap text-xs leading-relaxed text-gray-600 dark:text-gray-300">
+                    {{ turn.response_text }}
+                  </p>
+
+                  <div
+                    class="grid gap-3"
+                    :class="turn.output_assets.length === 1 ? 'max-w-lg grid-cols-1' : 'grid-cols-1 sm:grid-cols-2'"
+                  >
+                    <div
+                      v-for="asset in turn.output_assets"
+                      :key="asset.asset_id"
+                      class="group relative overflow-hidden rounded-xl border border-gray-200 bg-gray-100 dark:border-dark-700 dark:bg-dark-900"
+                    >
+                      <img
+                        :src="asset.url"
+                        :alt="turn.prompt"
+                        loading="lazy"
+                        class="block h-auto w-full cursor-zoom-in transition-transform duration-200 group-hover:scale-[1.01]"
+                        @click="openLightboxFromTurn(turn, asset)"
+                      />
+                      <div class="absolute inset-x-2 bottom-2 flex flex-wrap items-center justify-between gap-1.5 rounded-lg bg-gray-900/80 p-1.5 opacity-0 backdrop-blur-sm transition-opacity duration-150 group-hover:opacity-100 focus-within:opacity-100">
+                        <button
+                          type="button"
+                          class="inline-flex items-center gap-1 rounded-md bg-primary-600 px-2.5 py-1 text-xs font-medium text-white transition-colors hover:bg-primary-500"
+                          @click="addAssetToPendingRefs(asset)"
+                        >
+                          <Icon name="edit" size="xs" />
+                          <span>{{ t('admin.imageStudio.useAsRef') }}</span>
+                        </button>
+                        <div class="flex items-center gap-1">
+                          <button
+                            type="button"
+                            class="inline-flex items-center gap-1 rounded-md bg-white/15 px-2 py-1 text-xs font-medium text-white transition-colors hover:bg-white/25"
+                            @click="openLightboxFromTurn(turn, asset)"
+                          >
+                            <Icon name="eye" size="xs" />
+                            <span>{{ t('admin.imageStudio.viewLarge') }}</span>
+                          </button>
+                          <a
+                            :href="downloadUrlFor(asset.url)"
+                            download
+                            class="inline-flex items-center gap-1 rounded-md bg-white/15 px-2 py-1 text-xs font-medium text-white transition-colors hover:bg-white/25"
+                          >
+                            <Icon name="download" size="xs" />
+                            <span>{{ t('admin.imageStudio.download') }}</span>
+                          </a>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </template>
+              </div>
+            </div>
+
+            <!-- In-flight Progress -->
+            <div v-if="generating" class="mx-auto max-w-4xl">
+              <div class="flex items-center justify-between gap-3 rounded-xl border border-primary-200 bg-primary-50/70 px-4 py-3 text-xs font-medium text-primary-700 dark:border-primary-800/60 dark:bg-primary-900/20 dark:text-primary-300">
+                <div class="flex items-center gap-2.5">
+                  <span class="spinner h-4 w-4"></span>
+                  <span>{{ t('admin.imageStudio.generatingStatus', { model: effectiveModel }) }}</span>
+                </div>
+                <span class="font-mono">{{ elapsedSeconds.toFixed(1) }}s</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Bottom Prompt Composer -->
+          <div class="shrink-0 border-t border-gray-200 bg-white p-3 sm:px-5 sm:py-3.5 dark:border-dark-700 dark:bg-dark-800">
+            <form
+              ref="composerFormRef"
+              class="mx-auto max-w-4xl rounded-xl border border-gray-200 bg-gray-50/60 p-2.5 transition-colors focus-within:border-primary-500 focus-within:bg-white dark:border-dark-600 dark:bg-dark-900/60 dark:focus-within:border-primary-500 dark:focus-within:bg-dark-800"
+              :class="{ 'border-primary-500 bg-primary-50/40 dark:bg-primary-900/10': isDraggingOver }"
+              @submit.prevent="handleGenerate"
+              @dragover.prevent="isDraggingOver = true"
+              @dragleave="isDraggingOver = false"
+              @drop.prevent="handleDropFiles"
+            >
+              <!-- Reference Images Tray -->
+              <div
+                v-if="pendingRefs.length > 0"
+                class="mb-2 flex flex-wrap items-center gap-2 border-b border-dashed border-gray-200 pb-2 dark:border-dark-700"
+              >
+                <span class="text-xs text-gray-500 dark:text-dark-400">{{ t('admin.imageStudio.pendingRefsLabel') }}</span>
+                <span
+                  v-for="(refItem, rIdx) in pendingRefs"
+                  :key="rIdx"
+                  class="inline-flex items-center gap-1.5 rounded-lg border border-primary-200 bg-primary-50 py-1 pl-1.5 pr-2 text-xs font-medium text-primary-700 dark:border-primary-800/60 dark:bg-primary-900/20 dark:text-primary-300"
+                >
+                  <img :src="refItem.previewUrl" alt="" class="h-6 w-6 rounded object-cover" />
+                  <span class="max-w-[120px] truncate">{{ refItem.label }}</span>
+                  <button
+                    type="button"
+                    class="ml-0.5 rounded p-0.5 hover:bg-primary-100 dark:hover:bg-primary-900/40"
+                    :aria-label="t('admin.imageStudio.removeRef')"
+                    @click="removePendingRef(rIdx)"
+                  >
+                    <Icon name="x" size="xs" />
+                  </button>
+                </span>
+              </div>
+
+              <label for="studioPromptInput" class="sr-only">{{ t('admin.imageStudio.promptPlaceholder') }}</label>
+              <textarea
+                id="studioPromptInput"
+                ref="promptInputRef"
+                v-model="promptText"
+                class="studio-prompt-textarea w-full resize-none border-0 bg-transparent px-1 py-1 text-sm text-gray-900 placeholder:text-gray-400 focus:outline-none dark:text-gray-100 dark:placeholder:text-dark-400"
+                :placeholder="t('admin.imageStudio.promptPlaceholder')"
+                @compositionend="handleCompositionEnd"
+                @keydown="handlePromptKeydown"
+                @paste="handlePaste"
+              ></textarea>
+
+              <div class="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-gray-200/80 pt-2 dark:border-dark-700">
+                <div class="flex flex-wrap items-center gap-2">
+                  <input
+                    ref="fileInputRef"
+                    type="file"
+                    accept="image/*"
+                    multiple
+                    class="hidden"
+                    @change="handleFileSelect"
+                  />
+                  <button type="button" class="btn btn-secondary btn-sm" @click="fileInputRef?.click()">
+                    <Icon name="upload" size="xs" />
+                    <span>{{ t('admin.imageStudio.uploadRef') }}</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="btn btn-sm"
+                    :class="multiTurn ? 'bg-primary-50 text-primary-700 border border-primary-200 dark:bg-primary-900/20 dark:text-primary-300 dark:border-primary-800/60' : 'btn-secondary'"
+                    @click="toggleMultiTurn"
+                  >
+                    <Icon name="link" size="xs" />
+                    <span>{{ multiTurn ? t('admin.imageStudio.multiTurnOn') : t('admin.imageStudio.multiTurnOff') }}</span>
+                  </button>
+                  <span class="hidden text-[11px] text-gray-400 xl:inline dark:text-dark-400">
+                    {{ t('admin.imageStudio.submitShortcutHint') }}
+                  </span>
+                </div>
+
+                <div class="flex items-center gap-2">
+                  <button
+                    v-if="generating"
+                    type="button"
+                    class="btn btn-secondary btn-sm"
+                    @click="cancelGeneration"
+                  >
+                    {{ t('admin.imageStudio.cancelBtn') }}
+                  </button>
+                  <button
+                    type="submit"
+                    class="btn btn-primary btn-sm px-4 py-2"
+                    :disabled="generating"
+                  >
+                    <span>{{ generating ? t('admin.imageStudio.generatingBtn') : t('admin.imageStudio.generateBtn') }}</span>
+                  </button>
+                </div>
+              </div>
+            </form>
+          </div>
+        </template>
+      </section>
+
+      <!-- Right Pane: Routing & Model Parameters -->
+      <aside class="flex w-full shrink-0 flex-col gap-4 overflow-y-auto border-t border-gray-200 bg-white p-4 dark:border-dark-700 dark:bg-dark-900/60 lg:w-80 lg:border-l lg:border-t-0">
+        <div>
+          <div class="mb-1.5 text-xs font-semibold text-gray-700 dark:text-gray-300">
+            {{ t('admin.imageStudio.routing.title') }}
+          </div>
+          <div class="tabs grid grid-cols-2">
+            <button
+              type="button"
+              class="tab py-1.5 text-xs"
+              :class="{ 'tab-active': routeMode === 'group' }"
+              @click="setRouteMode('group')"
+            >
+              {{ t('admin.imageStudio.routing.byGroup') }}
+            </button>
+            <button
+              type="button"
+              class="tab py-1.5 text-xs"
+              :class="{ 'tab-active': routeMode === 'account' }"
+              @click="setRouteMode('account')"
+            >
+              {{ t('admin.imageStudio.routing.byAccount') }}
+            </button>
+          </div>
+        </div>
+
+        <div v-if="routeMode === 'group'">
+          <label for="studioGroupSelect" class="mb-1.5 block text-xs font-semibold text-gray-700 dark:text-gray-300">
+            {{ t('admin.imageStudio.routing.selectGroup') }}
+          </label>
+          <select id="studioGroupSelect" v-model="selectedGroupId" class="input py-2 text-xs" @change="syncModelForTarget">
+            <option v-for="g in catalog.groups" :key="g.id" :value="g.id">
+              {{ g.name }} ({{ g.platform }} · {{ t('admin.imageStudio.routing.accountCount', { count: g.account_count }) }})
+            </option>
+          </select>
+          <p v-if="catalog.groups.length === 0" class="mt-1 text-xs text-amber-600 dark:text-amber-400">
+            {{ t('admin.imageStudio.noTargetHint') }}
+          </p>
+        </div>
+
+        <div v-else>
+          <label for="studioAccountSelect" class="mb-1.5 block text-xs font-semibold text-gray-700 dark:text-gray-300">
+            {{ t('admin.imageStudio.routing.selectAccount') }}
+          </label>
+          <select id="studioAccountSelect" v-model="selectedAccountId" class="input py-2 text-xs" @change="syncModelForTarget">
+            <option v-for="a in catalog.accounts" :key="a.id" :value="a.id">
+              {{ a.name }} ({{ a.platform }} / {{ a.type }})
+            </option>
+          </select>
+          <p v-if="catalog.accounts.length === 0" class="mt-1 text-xs text-amber-600 dark:text-amber-400">
+            {{ t('admin.imageStudio.noTargetHint') }}
+          </p>
+        </div>
+
+        <div class="space-y-2">
+          <div class="flex items-center justify-between">
+            <label for="studioModelSelect" class="text-xs font-semibold text-gray-700 dark:text-gray-300">
+              {{ t('admin.imageStudio.routing.model') }}
+            </label>
+            <span v-if="currentPlatformLabel" class="badge badge-gray">{{ currentPlatformLabel }}</span>
+          </div>
+          <select id="studioModelSelect" v-model="selectedModel" class="input py-2 text-xs">
+            <option v-for="m in availableModels" :key="m" :value="m">{{ m }}</option>
+          </select>
+          <input
+            v-model="customModel"
+            type="text"
+            class="input py-2 text-xs"
+            :placeholder="t('admin.imageStudio.routing.customModelPlaceholder')"
+          />
+        </div>
+
+        <div>
+          <div class="mb-1.5 flex items-center justify-between text-xs font-semibold text-gray-700 dark:text-gray-300">
+            <span>{{ t('admin.imageStudio.routing.aspectRatio') }}</span>
+            <span class="font-normal text-gray-500 dark:text-dark-400">{{ aspectRatio }}</span>
+          </div>
+          <div class="grid grid-cols-3 gap-1.5">
+            <button
+              v-for="r in aspectRatioOptions"
+              :key="r.value"
+              type="button"
+              class="flex flex-col items-center justify-center gap-1 rounded-xl border py-2 text-xs font-medium transition-colors"
+              :class="
+                aspectRatio === r.value
+                  ? 'border-primary-500 bg-primary-50 text-primary-700 dark:bg-primary-900/20 dark:text-primary-300'
+                  : 'border-gray-200 bg-gray-50 text-gray-600 hover:bg-gray-100 dark:border-dark-700 dark:bg-dark-800 dark:text-gray-300 dark:hover:bg-dark-700'
+              "
+              @click="aspectRatio = r.value"
+            >
+              <span class="rounded-[2px] border border-current opacity-80" :style="{ width: `${r.w}px`, height: `${r.h}px` }"></span>
+              <span>{{ r.value }}</span>
+            </button>
+          </div>
+        </div>
+
+        <div>
+          <div class="mb-1.5 text-xs font-semibold text-gray-700 dark:text-gray-300">
+            {{ t('admin.imageStudio.routing.quality') }}
+          </div>
+          <div class="grid grid-cols-3 gap-1.5">
+            <button
+              v-for="q in qualityChoices"
+              :key="q.value"
+              type="button"
+              class="rounded-xl border py-2 text-xs font-medium transition-colors"
+              :class="
+                imageSize === q.value
+                  ? 'border-primary-500 bg-primary-50 text-primary-700 dark:bg-primary-900/20 dark:text-primary-300'
+                  : 'border-gray-200 bg-gray-50 text-gray-600 hover:bg-gray-100 dark:border-dark-700 dark:bg-dark-800 dark:text-gray-300 dark:hover:bg-dark-700'
+              "
+              @click="imageSize = q.value"
+            >
+              {{ q.label }}
+            </button>
+          </div>
+        </div>
+
+        <div>
+          <div class="mb-1.5 text-xs font-semibold text-gray-700 dark:text-gray-300">
+            {{ t('admin.imageStudio.routing.count') }}
+          </div>
+          <div class="grid grid-cols-3 gap-1.5">
+            <button
+              v-for="n in [1, 2, 4]"
+              :key="n"
+              type="button"
+              class="rounded-xl border py-2 text-xs font-medium transition-colors"
+              :class="
+                imageCount === n
+                  ? 'border-primary-500 bg-primary-50 text-primary-700 dark:bg-primary-900/20 dark:text-primary-300'
+                  : 'border-gray-200 bg-gray-50 text-gray-600 hover:bg-gray-100 dark:border-dark-700 dark:bg-dark-800 dark:text-gray-300 dark:hover:bg-dark-700'
+              "
+              @click="imageCount = n"
+            >
+              {{ t('admin.imageStudio.routing.countOption', { n }) }}
+            </button>
+          </div>
+        </div>
+
+        <div class="mt-auto rounded-xl border border-gray-200 bg-gray-50 p-3 text-xs leading-relaxed text-gray-600 dark:border-dark-700 dark:bg-dark-800/70 dark:text-dark-300">
+          <div class="mb-1 font-semibold text-gray-900 dark:text-white">{{ t('admin.imageStudio.routing.persistenceTitle') }}</div>
+          <p>{{ t('admin.imageStudio.routing.persistenceDesc') }}</p>
+        </div>
+      </aside>
+    </div>
+
+    <!-- Lightbox Native Dialog -->
+    <dialog
+      ref="lightboxDialogRef"
+      v-bind="{ closedby: 'any' }"
+      :aria-label="t('admin.imageStudio.lightbox.title')"
+      class="studio-lightbox m-auto w-[min(980px,94vw)] max-h-[90dvh] overflow-hidden rounded-2xl border border-gray-200 bg-white p-0 text-gray-900 shadow-2xl backdrop:bg-black/60 backdrop:backdrop-blur-xs dark:border-dark-700 dark:bg-dark-800 dark:text-gray-100"
+      @click="handleLightboxBackdropClick"
+    >
+      <div v-if="lightboxData" class="grid max-h-[90dvh] grid-cols-1 md:grid-cols-[minmax(0,1fr)_288px]">
+        <div class="flex min-h-[340px] items-center justify-center bg-gray-950 p-4">
+          <img :src="lightboxData.asset.url" :alt="lightboxData.prompt" class="max-h-[78dvh] max-w-full rounded-lg object-contain" />
+        </div>
+        <div class="flex flex-col gap-3 overflow-y-auto border-t border-gray-200 p-4 dark:border-dark-700 md:border-l md:border-t-0">
+          <div class="flex items-center justify-between gap-2">
+            <h3 class="text-sm font-semibold">{{ t('admin.imageStudio.lightbox.title') }}</h3>
+            <button type="button" class="btn btn-secondary btn-sm px-2.5 py-1" @click="closeLightbox">
+              <Icon name="x" size="xs" />
+              <span>{{ t('admin.imageStudio.lightbox.close') }}</span>
+            </button>
+          </div>
+
+          <p class="whitespace-pre-wrap text-xs leading-relaxed text-gray-600 dark:text-gray-300">{{ lightboxData.prompt }}</p>
+
+          <dl class="space-y-2 border-t border-gray-100 pt-2 text-xs dark:border-dark-700">
+            <div class="flex justify-between gap-2">
+              <dt class="text-gray-500 dark:text-dark-400">{{ t('admin.imageStudio.lightbox.model') }}</dt>
+              <dd class="truncate font-medium">{{ lightboxData.model }}</dd>
+            </div>
+            <div v-if="lightboxData.routeLabel" class="flex justify-between gap-2">
+              <dt class="text-gray-500 dark:text-dark-400">{{ t('admin.imageStudio.lightbox.route') }}</dt>
+              <dd class="truncate font-medium">{{ lightboxData.routeLabel }}</dd>
+            </div>
+            <div class="flex justify-between gap-2">
+              <dt class="text-gray-500 dark:text-dark-400">{{ t('admin.imageStudio.lightbox.spec') }}</dt>
+              <dd class="font-medium">{{ lightboxData.spec }}</dd>
+            </div>
+            <div class="flex justify-between gap-2">
+              <dt class="text-gray-500 dark:text-dark-400">{{ t('admin.imageStudio.lightbox.latency') }}</dt>
+              <dd class="font-mono font-medium">{{ formatSeconds(lightboxData.latencyMs) }}</dd>
+            </div>
+          </dl>
+
+          <div v-if="lightboxData.asset.revised_prompt" class="rounded-lg bg-gray-50 p-2.5 text-xs text-gray-600 dark:bg-dark-900/60 dark:text-gray-300">
+            <div class="mb-1 font-medium text-gray-800 dark:text-gray-200">{{ t('admin.imageStudio.lightbox.revisedPrompt') }}</div>
+            <p class="line-clamp-4">{{ lightboxData.asset.revised_prompt }}</p>
+          </div>
+
+          <div class="mt-auto flex flex-col gap-2 pt-2">
+            <button type="button" class="btn btn-primary btn-sm w-full" @click="editFromLightbox">
+              <Icon name="edit" size="xs" />
+              <span>{{ t('admin.imageStudio.lightbox.editFromThis') }}</span>
+            </button>
+            <a :href="downloadUrlFor(lightboxData.asset.url)" download class="btn btn-secondary btn-sm w-full">
+              <Icon name="download" size="xs" />
+              <span>{{ t('admin.imageStudio.download') }}</span>
+            </a>
+          </div>
+        </div>
+      </div>
+    </dialog>
+  </AppLayout>
+</template>
+
+<script setup lang="ts">
+import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
+import { useI18n } from 'vue-i18n'
+import AppLayout from '@/components/layout/AppLayout.vue'
+import Icon from '@/components/icons/Icon.vue'
+import { useAppStore } from '@/stores/app'
+import {
+  imageStudioAPI,
+  type ImageStudioAsset,
+  type ImageStudioCatalog,
+  type ImageStudioGalleryItem,
+  type ImageStudioSession,
+  type ImageStudioTurn
+} from '@/api/admin/imageStudio'
+
+interface PendingRefItem {
+  label: string
+  previewUrl: string
+  localKey?: string
+  dataUrl?: string
+}
+
+interface LightboxState {
+  sessionId: number
+  asset: ImageStudioAsset
+  prompt: string
+  model: string
+  routeLabel: string
+  spec: string
+  latencyMs: number
+}
+
+const { t } = useI18n()
+const appStore = useAppStore()
+
+const catalog = ref<ImageStudioCatalog>({
+  groups: [],
+  accounts: [],
+  storage: { s3_enabled: false, local_dir: '' }
+})
+
+const activeView = ref<'chat' | 'gallery'>('chat')
+const sessions = ref<ImageStudioSession[]>([])
+const activeSession = ref<ImageStudioSession | null>(null)
+const activeTurns = ref<ImageStudioTurn[]>([])
+const galleryItems = ref<ImageStudioGalleryItem[]>([])
+const galleryTotal = ref(0)
+
+const searchQuery = ref('')
+const loadingSession = ref(false)
+const loadingGallery = ref(false)
+const generating = ref(false)
+const isDraggingOver = ref(false)
+
+const routeMode = ref<'group' | 'account'>('group')
+const selectedGroupId = ref<number | null>(null)
+const selectedAccountId = ref<number | null>(null)
+const selectedModel = ref('')
+const customModel = ref('')
+const aspectRatio = ref('1:1')
+const imageSize = ref('1K')
+const imageCount = ref(1)
+const multiTurn = ref(true)
+
+const promptText = ref('')
+const pendingRefs = ref<PendingRefItem[]>([])
+
+const stageScrollRef = ref<HTMLElement | null>(null)
+const composerFormRef = ref<HTMLFormElement | null>(null)
+const promptInputRef = ref<HTMLTextAreaElement | null>(null)
+const fileInputRef = ref<HTMLInputElement | null>(null)
+const lightboxDialogRef = ref<HTMLDialogElement | null>(null)
+const lightboxData = ref<LightboxState | null>(null)
+
+const elapsedSeconds = ref(0)
+let elapsedTimer: ReturnType<typeof setInterval> | null = null
+let activeAbortController: AbortController | null = null
+let searchDebounceTimer: ReturnType<typeof setTimeout> | null = null
+let lastCompositionEndAt: number | null = null
+
+const aspectRatioOptions = [
+  { value: '1:1', w: 13, h: 13 },
+  { value: '16:9', w: 18, h: 10 },
+  { value: '9:16', w: 10, h: 18 },
+  { value: '4:3', w: 16, h: 12 },
+  { value: '3:4', w: 12, h: 16 },
+  { value: '21:9', w: 20, h: 9 }
+]
+
+const currentGroup = computed(() => catalog.value.groups.find((g) => g.id === selectedGroupId.value) ?? null)
+const currentAccount = computed(() => catalog.value.accounts.find((a) => a.id === selectedAccountId.value) ?? null)
+
+const currentPlatformLabel = computed(() => {
+  if (routeMode.value === 'group') {
+    return currentGroup.value?.platform || ''
+  }
+  return currentAccount.value?.platform || ''
+})
+
+const availableModels = computed<string[]>(() => {
+  const list = routeMode.value === 'group' ? currentGroup.value?.models : currentAccount.value?.models
+  return list?.length ? list : ['gemini-3-pro-image', 'gpt-image-1.5', 'grok-imagine-image-quality']
+})
+
+const effectiveModel = computed(() => customModel.value.trim() || selectedModel.value.trim())
+
+const isOpenAIModelSelected = computed(() => effectiveModel.value.toLowerCase().startsWith('gpt-image'))
+
+const qualityChoices = computed(() => {
+  if (isOpenAIModelSelected.value) {
+    return [
+      { value: 'auto', label: t('admin.imageStudio.qualityOptions.auto') },
+      { value: 'high', label: t('admin.imageStudio.qualityOptions.high') },
+      { value: 'medium', label: t('admin.imageStudio.qualityOptions.medium') }
+    ]
+  }
+  return [
+    { value: '1K', label: t('admin.imageStudio.qualityOptions.tier1K') },
+    { value: '2K', label: t('admin.imageStudio.qualityOptions.tier2K') },
+    { value: '4K', label: t('admin.imageStudio.qualityOptions.tier4K') }
+  ]
+})
+
+function syncModelForTarget() {
+  const models = availableModels.value
+  if (models.length > 0 && !models.includes(selectedModel.value)) {
+    selectedModel.value = models[0]
+  }
+  if (!qualityChoices.value.some((q) => q.value === imageSize.value)) {
+    imageSize.value = qualityChoices.value[0].value
+  }
+}
+
+function setRouteMode(mode: 'group' | 'account') {
+  routeMode.value = mode
+  if (mode === 'group' && selectedGroupId.value == null && catalog.value.groups.length > 0) {
+    selectedGroupId.value = catalog.value.groups[0].id
+  }
+  if (mode === 'account' && selectedAccountId.value == null && catalog.value.accounts.length > 0) {
+    selectedAccountId.value = catalog.value.accounts[0].id
+  }
+  syncModelForTarget()
+}
+
+async function loadInitialData() {
+  try {
+    const [cat, sessionList] = await Promise.all([
+      imageStudioAPI.getCatalog(),
+      imageStudioAPI.listSessions()
+    ])
+    catalog.value = cat
+    if (cat.groups.length > 0) {
+      routeMode.value = 'group'
+      selectedGroupId.value = cat.groups[0].id
+    } else if (cat.accounts.length > 0) {
+      routeMode.value = 'account'
+      selectedAccountId.value = cat.accounts[0].id
+    }
+    if (cat.accounts.length > 0 && selectedAccountId.value == null) {
+      selectedAccountId.value = cat.accounts[0].id
+    }
+    syncModelForTarget()
+
+    sessions.value = sessionList || []
+    if (sessions.value.length > 0) {
+      await selectSession(sessions.value[0].id)
+    }
+  } catch (err: any) {
+    appStore.showError(err?.message || t('common.unknownError'))
+  }
+}
+
+async function selectSession(id: number) {
+  activeView.value = 'chat'
+  loadingSession.value = true
+  try {
+    const detail = await imageStudioAPI.getSessionDetail(id)
+    activeSession.value = detail.session
+    activeTurns.value = detail.turns || []
+    applySessionSettings(detail.session)
+    await scrollStageToBottom()
+  } catch (err: any) {
+    appStore.showError(err?.message || t('common.unknownError'))
+  } finally {
+    loadingSession.value = false
+  }
+}
+
+function applySessionSettings(sess: ImageStudioSession) {
+  if (sess.route_mode === 'account' && sess.account_id) {
+    routeMode.value = 'account'
+    selectedAccountId.value = sess.account_id
+  } else if (sess.group_id) {
+    routeMode.value = 'group'
+    selectedGroupId.value = sess.group_id
+  }
+  if (sess.aspect_ratio) aspectRatio.value = sess.aspect_ratio
+  if (sess.image_size) imageSize.value = sess.image_size
+  if (sess.image_count > 0) imageCount.value = sess.image_count
+  multiTurn.value = sess.multi_turn
+  if (sess.model) {
+    if (availableModels.value.includes(sess.model)) {
+      selectedModel.value = sess.model
+      customModel.value = ''
+    } else {
+      customModel.value = sess.model
+    }
+  } else {
+    syncModelForTarget()
+  }
+}
+
+async function handleCreateNewSession() {
+  activeView.value = 'chat'
+  activeSession.value = null
+  activeTurns.value = []
+  pendingRefs.value = []
+  await nextTick()
+  promptInputRef.value?.focus()
+}
+
+async function switchView(view: 'chat' | 'gallery') {
+  activeView.value = view
+  if (view === 'gallery') {
+    await loadGallery()
+  }
+}
+
+async function loadGallery() {
+  loadingGallery.value = true
+  try {
+    const res = await imageStudioAPI.listGallery(1, 60, searchQuery.value.trim())
+    galleryItems.value = res.items || []
+    galleryTotal.value = res.total || 0
+  } catch (err: any) {
+    appStore.showError(err?.message || t('common.unknownError'))
+  } finally {
+    loadingGallery.value = false
+  }
+}
+
+function handleSearchInput() {
+  if (searchDebounceTimer) clearTimeout(searchDebounceTimer)
+  searchDebounceTimer = setTimeout(async () => {
+    try {
+      sessions.value = await imageStudioAPI.listSessions(searchQuery.value.trim())
+      if (activeView.value === 'gallery') {
+        await loadGallery()
+      }
+    } catch {
+      // ignore transient search errors
+    }
+  }, 220)
+}
+
+function toggleMultiTurn() {
+  multiTurn.value = !multiTurn.value
+  if (activeSession.value) {
+    void imageStudioAPI.updateSession(activeSession.value.id, { multi_turn: multiTurn.value })
+  }
+}
+
+async function handleGenerate() {
+  if (generating.value) return
+  const prompt = promptText.value.trim()
+  if (!prompt) {
+    appStore.showError(t('admin.imageStudio.messages.promptRequired'))
+    promptInputRef.value?.focus()
+    return
+  }
+  if (!effectiveModel.value) {
+    appStore.showError(t('admin.imageStudio.messages.modelRequired'))
+    return
+  }
+  if (routeMode.value === 'group' && !selectedGroupId.value) {
+    appStore.showError(t('admin.imageStudio.messages.targetRequired'))
+    return
+  }
+  if (routeMode.value === 'account' && !selectedAccountId.value) {
+    appStore.showError(t('admin.imageStudio.messages.targetRequired'))
+    return
+  }
+
+  const refKeys = pendingRefs.value.filter((r) => r.localKey).map((r) => r.localKey as string)
+  const refUploads = pendingRefs.value
+    .filter((r) => r.dataUrl)
+    .map((r) => ({ label: r.label, data_url: r.dataUrl as string }))
+
+  generating.value = true
+  elapsedSeconds.value = 0
+  activeAbortController = new AbortController()
+  elapsedTimer = setInterval(() => {
+    elapsedSeconds.value += 0.1
+  }, 100)
+  await scrollStageToBottom()
+
+  try {
+    const res = await imageStudioAPI.generate(
+      {
+        session_id: activeSession.value?.id,
+        prompt,
+        route_mode: routeMode.value,
+        group_id: routeMode.value === 'group' ? selectedGroupId.value : null,
+        account_id: routeMode.value === 'account' ? selectedAccountId.value : null,
+        model: effectiveModel.value,
+        aspect_ratio: aspectRatio.value,
+        image_size: imageSize.value,
+        count: imageCount.value,
+        multi_turn: multiTurn.value,
+        reference_asset_keys: refKeys,
+        reference_uploads: refUploads
+      },
+      activeAbortController.signal
+    )
+
+    promptText.value = ''
+    pendingRefs.value = []
+    activeSession.value = res.session
+    activeTurns.value.push(res.turn)
+    sessions.value = await imageStudioAPI.listSessions(searchQuery.value.trim())
+    appStore.showSuccess(t('admin.imageStudio.messages.generated'))
+    await scrollStageToBottom()
+  } catch (err: any) {
+    if (err?.name !== 'CanceledError' && err?.code !== 'ERR_CANCELED') {
+      appStore.showError(err?.response?.data?.message || err?.message || t('common.unknownError'))
+      if (activeSession.value?.id) {
+        const refreshed = await imageStudioAPI.getSessionDetail(activeSession.value.id).catch(() => null)
+        if (refreshed) {
+          activeTurns.value = refreshed.turns || []
+        }
+      }
+    }
+  } finally {
+    generating.value = false
+    if (elapsedTimer) {
+      clearInterval(elapsedTimer)
+      elapsedTimer = null
+    }
+    activeAbortController = null
+  }
+}
+
+function cancelGeneration() {
+  activeAbortController?.abort()
+}
+
+async function handleDeleteActiveSession() {
+  if (!activeSession.value) return
+  if (!window.confirm(t('admin.imageStudio.confirmDeleteSession'))) return
+  try {
+    const deletedId = activeSession.value.id
+    await imageStudioAPI.deleteSession(deletedId)
+    sessions.value = sessions.value.filter((s) => s.id !== deletedId)
+    activeSession.value = null
+    activeTurns.value = []
+    if (sessions.value.length > 0) {
+      await selectSession(sessions.value[0].id)
+    }
+    appStore.showSuccess(t('admin.imageStudio.messages.sessionDeleted'))
+  } catch (err: any) {
+    appStore.showError(err?.message || t('common.unknownError'))
+  }
+}
+
+async function handleDeleteTurn(turnId: number) {
+  try {
+    await imageStudioAPI.deleteTurn(turnId)
+    activeTurns.value = activeTurns.value.filter((item) => item.id !== turnId)
+    sessions.value = await imageStudioAPI.listSessions(searchQuery.value.trim())
+    appStore.showSuccess(t('admin.imageStudio.messages.turnDeleted'))
+  } catch (err: any) {
+    appStore.showError(err?.message || t('common.unknownError'))
+  }
+}
+
+function addAssetToPendingRefs(asset: ImageStudioAsset) {
+  if (!pendingRefs.value.some((r) => r.localKey === asset.local_key)) {
+    pendingRefs.value.push({
+      label: asset.label || 'Ref',
+      previewUrl: asset.url,
+      localKey: asset.local_key
+    })
+  }
+  promptInputRef.value?.focus()
+  appStore.showSuccess(t('admin.imageStudio.messages.refAdded'))
+}
+
+function removePendingRef(idx: number) {
+  pendingRefs.value.splice(idx, 1)
+}
+
+function clearPendingRefs() {
+  pendingRefs.value = []
+}
+
+function ingestImageFiles(files: FileList | File[]) {
+  Array.from(files).forEach((file) => {
+    if (!file.type.startsWith('image/')) return
+    const reader = new FileReader()
+    reader.onload = () => {
+      const dataUrl = String(reader.result || '')
+      if (!dataUrl) return
+      pendingRefs.value.push({
+        label: file.name || 'Image',
+        previewUrl: dataUrl,
+        dataUrl
+      })
+    }
+    reader.readAsDataURL(file)
+  })
+}
+
+function handleFileSelect(event: Event) {
+  const input = event.target as HTMLInputElement
+  if (input.files?.length) {
+    ingestImageFiles(input.files)
+  }
+  input.value = ''
+}
+
+function handleDropFiles(event: DragEvent) {
+  isDraggingOver.value = false
+  if (event.dataTransfer?.files?.length) {
+    ingestImageFiles(event.dataTransfer.files)
+  }
+}
+
+function handlePaste(event: ClipboardEvent) {
+  const items = event.clipboardData?.items
+  if (!items) return
+  const files: File[] = []
+  for (const item of items) {
+    if (item.type.startsWith('image/')) {
+      const f = item.getAsFile()
+      if (f) files.push(f)
+    }
+  }
+  if (files.length > 0) {
+    ingestImageFiles(files)
+  }
+}
+
+function handleCompositionEnd(event: CompositionEvent) {
+  lastCompositionEndAt = event.timeStamp
+}
+
+function handlePromptKeydown(event: KeyboardEvent) {
+  if (event.key === 'Enter' && !event.shiftKey) {
+    event.preventDefault()
+    if (event.isComposing || event.keyCode === 229) {
+      return
+    }
+    if (lastCompositionEndAt !== null && Math.abs(event.timeStamp - lastCompositionEndAt) < 50) {
+      return
+    }
+    composerFormRef.value?.requestSubmit()
+  }
+}
+
+function openLightboxFromTurn(turn: ImageStudioTurn, asset: ImageStudioAsset) {
+  lightboxData.value = {
+    sessionId: turn.session_id,
+    asset,
+    prompt: turn.prompt,
+    model: turn.model,
+    routeLabel: turn.group_name
+      ? `${turn.group_name}${turn.account_name ? ` / ${turn.account_name}` : ''}`
+      : turn.account_name || '',
+    spec: `${turn.aspect_ratio} · ${turn.image_size}`,
+    latencyMs: turn.latency_ms
+  }
+  lightboxDialogRef.value?.showModal()
+}
+
+function openLightboxFromGallery(item: ImageStudioGalleryItem) {
+  lightboxData.value = {
+    sessionId: item.session_id,
+    asset: item.asset,
+    prompt: item.prompt,
+    model: item.model,
+    routeLabel: item.group_name
+      ? `${item.group_name}${item.account_name ? ` / ${item.account_name}` : ''}`
+      : item.account_name || '',
+    spec: `${item.aspect_ratio} · ${item.image_size}`,
+    latencyMs: item.latency_ms
+  }
+  lightboxDialogRef.value?.showModal()
+}
+
+function closeLightbox() {
+  lightboxDialogRef.value?.close()
+}
+
+function handleLightboxBackdropClick(event: MouseEvent) {
+  const dialog = lightboxDialogRef.value
+  if (!dialog || 'closedBy' in HTMLDialogElement.prototype) return
+  if (event.target !== dialog) return
+  const rect = dialog.getBoundingClientRect()
+  const inside =
+    rect.top <= event.clientY &&
+    event.clientY <= rect.top + rect.height &&
+    rect.left <= event.clientX &&
+    event.clientX <= rect.left + rect.width
+  if (!inside) {
+    dialog.close()
+  }
+}
+
+async function editFromLightbox() {
+  const data = lightboxData.value
+  if (!data) return
+  closeLightbox()
+  if (activeSession.value?.id !== data.sessionId) {
+    await selectSession(data.sessionId)
+  }
+  addAssetToPendingRefs(data.asset)
+}
+
+async function jumpToEditFromGallery(item: ImageStudioGalleryItem) {
+  await selectSession(item.session_id)
+  addAssetToPendingRefs(item.asset)
+}
+
+function downloadUrlFor(url: string) {
+  if (!url) return ''
+  return url.includes('?') ? `${url}&download=1` : `${url}?download=1`
+}
+
+function formatSeconds(ms: number) {
+  if (!ms || ms < 0) return '0.0s'
+  return `${(ms / 1000).toFixed(1)}s`
+}
+
+async function scrollStageToBottom() {
+  await nextTick()
+  if (stageScrollRef.value) {
+    stageScrollRef.value.scrollTop = stageScrollRef.value.scrollHeight
+  }
+}
+
+onMounted(() => {
+  void loadInitialData()
+})
+
+onUnmounted(() => {
+  if (elapsedTimer) clearInterval(elapsedTimer)
+  if (searchDebounceTimer) clearTimeout(searchDebounceTimer)
+  activeAbortController?.abort()
+})
+</script>
+
+<style scoped>
+.studio-prompt-textarea {
+  field-sizing: content;
+  height: auto;
+  width: 100%;
+  min-block-size: 2.5lh;
+  max-block-size: 8lh;
+}
+</style>

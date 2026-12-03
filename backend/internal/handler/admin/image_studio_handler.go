@@ -1,0 +1,187 @@
+package admin
+
+import (
+	"fmt"
+	"path/filepath"
+	"strconv"
+
+	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
+	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
+	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/gin-gonic/gin"
+)
+
+type ImageStudioHandler struct {
+	svc *service.AdminImageStudioService
+}
+
+func NewImageStudioHandler(svc *service.AdminImageStudioService) *ImageStudioHandler {
+	return &ImageStudioHandler{svc: svc}
+}
+
+func (h *ImageStudioHandler) GetCatalog(c *gin.Context) {
+	catalog, err := h.svc.GetCatalog(c.Request.Context())
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, catalog)
+}
+
+func (h *ImageStudioHandler) ListSessions(c *gin.Context) {
+	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "100"))
+	sessions, err := h.svc.ListSessions(c.Request.Context(), c.Query("search"), limit)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, sessions)
+}
+
+type createImageStudioSessionRequest struct {
+	Title       string `json:"title"`
+	RouteMode   string `json:"route_mode"`
+	GroupID     *int64 `json:"group_id"`
+	AccountID   *int64 `json:"account_id"`
+	Model       string `json:"model"`
+	AspectRatio string `json:"aspect_ratio"`
+	ImageSize   string `json:"image_size"`
+	ImageCount  int    `json:"image_count"`
+	MultiTurn   *bool  `json:"multi_turn"`
+}
+
+func (h *ImageStudioHandler) CreateSession(c *gin.Context) {
+	var req createImageStudioSessionRequest
+	_ = c.ShouldBindJSON(&req)
+	multiTurn := true
+	if req.MultiTurn != nil {
+		multiTurn = *req.MultiTurn
+	}
+	userID := imageStudioActorID(c)
+	sess, err := h.svc.CreateSession(c.Request.Context(), userID, &service.ImageStudioSession{
+		Title:       req.Title,
+		RouteMode:   req.RouteMode,
+		GroupID:     req.GroupID,
+		AccountID:   req.AccountID,
+		Model:       req.Model,
+		AspectRatio: req.AspectRatio,
+		ImageSize:   req.ImageSize,
+		ImageCount:  req.ImageCount,
+		MultiTurn:   multiTurn,
+	})
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, sess)
+}
+
+func (h *ImageStudioHandler) GetSessionDetail(c *gin.Context) {
+	id, ok := parsePositiveIDParam(c, "id")
+	if !ok {
+		return
+	}
+	detail, err := h.svc.GetSessionDetail(c.Request.Context(), id)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, detail)
+}
+
+type updateImageStudioSessionRequest struct {
+	Title     *string `json:"title"`
+	MultiTurn *bool   `json:"multi_turn"`
+}
+
+func (h *ImageStudioHandler) UpdateSession(c *gin.Context) {
+	id, ok := parsePositiveIDParam(c, "id")
+	if !ok {
+		return
+	}
+	var req updateImageStudioSessionRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "invalid request body")
+		return
+	}
+	updated, err := h.svc.UpdateSession(c.Request.Context(), id, req.Title, req.MultiTurn)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, updated)
+}
+
+func (h *ImageStudioHandler) DeleteSession(c *gin.Context) {
+	id, ok := parsePositiveIDParam(c, "id")
+	if !ok {
+		return
+	}
+	if err := h.svc.DeleteSession(c.Request.Context(), id); err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, gin.H{"deleted": true})
+}
+
+func (h *ImageStudioHandler) DeleteTurn(c *gin.Context) {
+	id, ok := parsePositiveIDParam(c, "id")
+	if !ok {
+		return
+	}
+	if err := h.svc.DeleteTurn(c.Request.Context(), id); err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, gin.H{"deleted": true})
+}
+
+func (h *ImageStudioHandler) ListGallery(c *gin.Context) {
+	page, pageSize := response.ParsePagination(c)
+	items, total, err := h.svc.ListGallery(c.Request.Context(), c.Query("search"), page, pageSize)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Paginated(c, items, total, page, pageSize)
+}
+
+func (h *ImageStudioHandler) Generate(c *gin.Context) {
+	var input service.ImageStudioGenerateInput
+	if err := c.ShouldBindJSON(&input); err != nil {
+		response.BadRequest(c, "invalid request body")
+		return
+	}
+	res, err := h.svc.Generate(c.Request.Context(), imageStudioActorID(c), input)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, res)
+}
+
+func (h *ImageStudioHandler) ServeAsset(c *gin.Context) {
+	exp, err := strconv.ParseInt(c.Query("exp"), 10, 64)
+	if err != nil {
+		response.ErrorFrom(c, service.ErrImageStudioAssetForbidden)
+		return
+	}
+	fullPath, mimeType, err := h.svc.VerifyAndResolveAsset(c.Query("key"), exp, c.Query("sig"))
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	c.Header("Content-Type", mimeType)
+	c.Header("Cache-Control", "private, max-age=3600")
+	if c.Query("download") == "1" {
+		c.Header("Content-Disposition", fmt.Sprintf("attachment; filename=%q", filepath.Base(fullPath)))
+	}
+	c.File(fullPath)
+}
+
+func imageStudioActorID(c *gin.Context) int64 {
+	if subject, ok := middleware.GetAuthSubjectFromContext(c); ok && subject.UserID > 0 {
+		return subject.UserID
+	}
+	return 1
+}

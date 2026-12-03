@@ -299,7 +299,7 @@ func (s *BillingCacheService) reserveInflightScope(ctx context.Context, res *Inf
 
 func (s *BillingCacheService) reserveInflight(ctx context.Context, user *User, group *Group, subscription *UserSubscription, estimate float64, renew, capped bool) (*InflightReservation, error) {
 	cfg, ok := s.inflightReservationConfig()
-	if !ok || user == nil {
+	if !ok || user == nil || user.IsAdmin() {
 		return nil, nil
 	}
 	if group != nil && group.IsSubscriptionType() && subscription != nil {

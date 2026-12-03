@@ -12,6 +12,7 @@ import audit from './audit'
 import promptAudit from './promptAudit'
 import safetyPromptAudit from './safetyPromptAudit'
 import plugins from './plugins'
+import imageStudio from './imageStudio'
 
 export default {
   ...moderationUsers,
@@ -28,4 +29,5 @@ export default {
   ...promptAudit,
   ...safetyPromptAudit,
   ...plugins,
+  ...imageStudio,
 }

@@ -1192,6 +1192,7 @@ var ProviderSet = wire.NewSet(
 	ProvideIdempotencyCleanupService,
 	NewPelicanShowcaseService,
 	NewPelicanGroupTestService,
+	NewAdminImageStudioService,
 	NewControlledExperimentGateway,
 	NewControlledExperimentService,
 	ProvideScheduledTestService,

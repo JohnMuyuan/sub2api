@@ -1,0 +1,478 @@
+package repository
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"strings"
+
+	"github.com/Wei-Shaw/sub2api/internal/service"
+)
+
+type adminImageStudioRepository struct {
+	db *sql.DB
+}
+
+func NewAdminImageStudioRepository(db *sql.DB) service.AdminImageStudioRepository {
+	return &adminImageStudioRepository{db: db}
+}
+
+func (r *adminImageStudioRepository) CreateSession(ctx context.Context, session *service.ImageStudioSession) (*service.ImageStudioSession, error) {
+	const query = `
+		INSERT INTO admin_image_studio_sessions
+			(user_id, title, route_mode, group_id, account_id, model, aspect_ratio, image_size, image_count, multi_turn)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+		RETURNING id, created_at, updated_at
+	`
+	out := *session
+	err := r.db.QueryRowContext(
+		ctx,
+		query,
+		out.UserID,
+		out.Title,
+		out.RouteMode,
+		out.GroupID,
+		out.AccountID,
+		out.Model,
+		out.AspectRatio,
+		out.ImageSize,
+		out.ImageCount,
+		out.MultiTurn,
+	).Scan(&out.ID, &out.CreatedAt, &out.UpdatedAt)
+	if err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (r *adminImageStudioRepository) GetSession(ctx context.Context, id int64) (*service.ImageStudioSession, error) {
+	const query = `
+		SELECT
+			s.id, s.user_id, s.title, s.route_mode, s.group_id, s.account_id,
+			s.model, s.aspect_ratio, s.image_size, s.image_count, s.multi_turn,
+			s.created_at, s.updated_at,
+			COALESCE(stats.turn_count, 0),
+			COALESCE(stats.last_model, ''),
+			COALESCE(stats.cover_assets, '[]'::jsonb)
+		FROM admin_image_studio_sessions s
+		LEFT JOIN LATERAL (
+			SELECT
+				COUNT(*)::int AS turn_count,
+				(SELECT t2.model FROM admin_image_studio_turns t2 WHERE t2.session_id = s.id ORDER BY t2.id DESC LIMIT 1) AS last_model,
+				(SELECT t3.output_assets FROM admin_image_studio_turns t3 WHERE t3.session_id = s.id AND jsonb_array_length(t3.output_assets) > 0 ORDER BY t3.id DESC LIMIT 1) AS cover_assets
+			FROM admin_image_studio_turns t
+			WHERE t.session_id = s.id
+		) stats ON TRUE
+		WHERE s.id = $1
+	`
+	return scanStudioSessionRow(r.db.QueryRowContext(ctx, query, id))
+}
+
+func (r *adminImageStudioRepository) ListSessions(ctx context.Context, search string, limit int) ([]*service.ImageStudioSession, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 100
+	}
+	pattern := "%" + strings.TrimSpace(search) + "%"
+	const query = `
+		SELECT
+			s.id, s.user_id, s.title, s.route_mode, s.group_id, s.account_id,
+			s.model, s.aspect_ratio, s.image_size, s.image_count, s.multi_turn,
+			s.created_at, s.updated_at,
+			COALESCE(stats.turn_count, 0),
+			COALESCE(stats.last_model, ''),
+			COALESCE(stats.cover_assets, '[]'::jsonb)
+		FROM admin_image_studio_sessions s
+		LEFT JOIN LATERAL (
+			SELECT
+				COUNT(*)::int AS turn_count,
+				(SELECT t2.model FROM admin_image_studio_turns t2 WHERE t2.session_id = s.id ORDER BY t2.id DESC LIMIT 1) AS last_model,
+				(SELECT t3.output_assets FROM admin_image_studio_turns t3 WHERE t3.session_id = s.id AND jsonb_array_length(t3.output_assets) > 0 ORDER BY t3.id DESC LIMIT 1) AS cover_assets
+			FROM admin_image_studio_turns t
+			WHERE t.session_id = s.id
+		) stats ON TRUE
+		WHERE ($1 = '%%' OR s.title ILIKE $1 OR EXISTS (
+			SELECT 1 FROM admin_image_studio_turns tm
+			WHERE tm.session_id = s.id AND (tm.prompt ILIKE $1 OR tm.model ILIKE $1 OR tm.account_name ILIKE $1 OR tm.group_name ILIKE $1)
+		))
+		ORDER BY s.updated_at DESC, s.id DESC
+		LIMIT $2
+	`
+	rows, err := r.db.QueryContext(ctx, query, pattern, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	items := make([]*service.ImageStudioSession, 0)
+	for rows.Next() {
+		item, scanErr := scanStudioSessionRows(rows)
+		if scanErr != nil {
+			return nil, scanErr
+		}
+		items = append(items, item)
+	}
+	return items, rows.Err()
+}
+
+func (r *adminImageStudioRepository) UpdateSession(ctx context.Context, session *service.ImageStudioSession) (*service.ImageStudioSession, error) {
+	const query = `
+		UPDATE admin_image_studio_sessions
+		SET title = $2,
+			route_mode = $3,
+			group_id = $4,
+			account_id = $5,
+			model = $6,
+			aspect_ratio = $7,
+			image_size = $8,
+			image_count = $9,
+			multi_turn = $10,
+			updated_at = NOW()
+		WHERE id = $1
+	`
+	res, err := r.db.ExecContext(
+		ctx,
+		query,
+		session.ID,
+		session.Title,
+		session.RouteMode,
+		session.GroupID,
+		session.AccountID,
+		session.Model,
+		session.AspectRatio,
+		session.ImageSize,
+		session.ImageCount,
+		session.MultiTurn,
+	)
+	if err != nil {
+		return nil, err
+	}
+	affected, _ := res.RowsAffected()
+	if affected == 0 {
+		return nil, service.ErrImageStudioSessionNotFound
+	}
+	return r.GetSession(ctx, session.ID)
+}
+
+func (r *adminImageStudioRepository) DeleteSession(ctx context.Context, id int64) ([]service.ImageStudioAsset, error) {
+	turns, err := r.ListTurnsBySession(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	res, err := r.db.ExecContext(ctx, `DELETE FROM admin_image_studio_sessions WHERE id = $1`, id)
+	if err != nil {
+		return nil, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return nil, service.ErrImageStudioSessionNotFound
+	}
+	var assets []service.ImageStudioAsset
+	for _, t := range turns {
+		assets = append(assets, t.ReferenceAssets...)
+		assets = append(assets, t.OutputAssets...)
+	}
+	return assets, nil
+}
+
+func (r *adminImageStudioRepository) CreateTurn(ctx context.Context, turn *service.ImageStudioTurn) (*service.ImageStudioTurn, error) {
+	refJSON, err := json.Marshal(nonNilStudioAssets(turn.ReferenceAssets))
+	if err != nil {
+		return nil, err
+	}
+	outJSON, err := json.Marshal(nonNilStudioAssets(turn.OutputAssets))
+	if err != nil {
+		return nil, err
+	}
+
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	const insertSQL = `
+		INSERT INTO admin_image_studio_turns (
+			session_id, user_id, prompt, model, upstream_model,
+			route_mode, group_id, group_name, account_id, account_name, platform,
+			aspect_ratio, image_size, requested_count, status,
+			response_text, error_message, latency_ms, reference_assets, output_assets
+		) VALUES (
+			$1, $2, $3, $4, $5,
+			$6, $7, $8, $9, $10, $11,
+			$12, $13, $14, $15,
+			$16, $17, $18, $19::jsonb, $20::jsonb
+		)
+		RETURNING id, created_at
+	`
+	saved := *turn
+	saved.ReferenceAssets = nonNilStudioAssets(turn.ReferenceAssets)
+	saved.OutputAssets = nonNilStudioAssets(turn.OutputAssets)
+	err = tx.QueryRowContext(
+		ctx,
+		insertSQL,
+		saved.SessionID,
+		saved.UserID,
+		saved.Prompt,
+		saved.Model,
+		saved.UpstreamModel,
+		saved.RouteMode,
+		saved.GroupID,
+		saved.GroupName,
+		saved.AccountID,
+		saved.AccountName,
+		saved.Platform,
+		saved.AspectRatio,
+		saved.ImageSize,
+		saved.RequestedCount,
+		saved.Status,
+		saved.ResponseText,
+		saved.ErrorMessage,
+		saved.LatencyMs,
+		string(refJSON),
+		string(outJSON),
+	).Scan(&saved.ID, &saved.CreatedAt)
+	if err != nil {
+		return nil, err
+	}
+
+	_, err = tx.ExecContext(ctx, `
+		UPDATE admin_image_studio_sessions
+		SET route_mode = $2,
+			group_id = $3,
+			account_id = $4,
+			model = $5,
+			aspect_ratio = $6,
+			image_size = $7,
+			image_count = $8,
+			updated_at = NOW()
+		WHERE id = $1
+	`, saved.SessionID, saved.RouteMode, saved.GroupID, saved.AccountID, saved.Model, saved.AspectRatio, saved.ImageSize, saved.RequestedCount)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return &saved, nil
+}
+
+func (r *adminImageStudioRepository) ListTurnsBySession(ctx context.Context, sessionID int64) ([]*service.ImageStudioTurn, error) {
+	const query = `
+		SELECT
+			id, session_id, user_id, prompt, model, upstream_model,
+			route_mode, group_id, group_name, account_id, account_name, platform,
+			aspect_ratio, image_size, requested_count, status,
+			response_text, error_message, latency_ms, reference_assets, output_assets, created_at
+		FROM admin_image_studio_turns
+		WHERE session_id = $1
+		ORDER BY id ASC
+	`
+	rows, err := r.db.QueryContext(ctx, query, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	turns := make([]*service.ImageStudioTurn, 0)
+	for rows.Next() {
+		turn, scanErr := scanStudioTurn(rows)
+		if scanErr != nil {
+			return nil, scanErr
+		}
+		turns = append(turns, turn)
+	}
+	return turns, rows.Err()
+}
+
+func (r *adminImageStudioRepository) DeleteTurn(ctx context.Context, turnID int64) ([]service.ImageStudioAsset, error) {
+	var refRaw, outRaw []byte
+	err := r.db.QueryRowContext(
+		ctx,
+		`DELETE FROM admin_image_studio_turns WHERE id = $1 RETURNING reference_assets, output_assets`,
+		turnID,
+	).Scan(&refRaw, &outRaw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, service.ErrImageStudioTurnNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	var refs, outs []service.ImageStudioAsset
+	_ = json.Unmarshal(refRaw, &refs)
+	_ = json.Unmarshal(outRaw, &outs)
+	return append(refs, outs...), nil
+}
+
+func (r *adminImageStudioRepository) ListGalleryTurns(ctx context.Context, search string, offset, limit int) ([]*service.ImageStudioGalleryTurnRow, int64, error) {
+	if limit <= 0 || limit > 120 {
+		limit = 60
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	pattern := "%" + strings.TrimSpace(search) + "%"
+	const countSQL = `
+		SELECT COUNT(*)
+		FROM admin_image_studio_turns t
+		JOIN admin_image_studio_sessions s ON s.id = t.session_id
+		WHERE t.status = 'succeeded'
+			AND jsonb_array_length(t.output_assets) > 0
+			AND ($1 = '%%' OR t.prompt ILIKE $1 OR t.model ILIKE $1 OR t.account_name ILIKE $1 OR t.group_name ILIKE $1 OR s.title ILIKE $1)
+	`
+	var total int64
+	if err := r.db.QueryRowContext(ctx, countSQL, pattern).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+
+	const listSQL = `
+		SELECT
+			t.id, t.session_id, s.title, t.user_id, t.prompt, t.model, t.upstream_model,
+			t.route_mode, t.group_id, t.group_name, t.account_id, t.account_name, t.platform,
+			t.aspect_ratio, t.image_size, t.requested_count, t.status,
+			t.response_text, t.error_message, t.latency_ms, t.reference_assets, t.output_assets, t.created_at
+		FROM admin_image_studio_turns t
+		JOIN admin_image_studio_sessions s ON s.id = t.session_id
+		WHERE t.status = 'succeeded'
+			AND jsonb_array_length(t.output_assets) > 0
+			AND ($1 = '%%' OR t.prompt ILIKE $1 OR t.model ILIKE $1 OR t.account_name ILIKE $1 OR t.group_name ILIKE $1 OR s.title ILIKE $1)
+		ORDER BY t.created_at DESC, t.id DESC
+		LIMIT $2 OFFSET $3
+	`
+	rows, err := r.db.QueryContext(ctx, listSQL, pattern, limit, offset)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	items := make([]*service.ImageStudioGalleryTurnRow, 0)
+	for rows.Next() {
+		var row service.ImageStudioGalleryTurnRow
+		var refRaw, outRaw []byte
+		err := rows.Scan(
+			&row.Turn.ID,
+			&row.Turn.SessionID,
+			&row.SessionTitle,
+			&row.Turn.UserID,
+			&row.Turn.Prompt,
+			&row.Turn.Model,
+			&row.Turn.UpstreamModel,
+			&row.Turn.RouteMode,
+			&row.Turn.GroupID,
+			&row.Turn.GroupName,
+			&row.Turn.AccountID,
+			&row.Turn.AccountName,
+			&row.Turn.Platform,
+			&row.Turn.AspectRatio,
+			&row.Turn.ImageSize,
+			&row.Turn.RequestedCount,
+			&row.Turn.Status,
+			&row.Turn.ResponseText,
+			&row.Turn.ErrorMessage,
+			&row.Turn.LatencyMs,
+			&refRaw,
+			&outRaw,
+			&row.Turn.CreatedAt,
+		)
+		if err != nil {
+			return nil, 0, err
+		}
+		_ = json.Unmarshal(refRaw, &row.Turn.ReferenceAssets)
+		_ = json.Unmarshal(outRaw, &row.Turn.OutputAssets)
+		items = append(items, &row)
+	}
+	return items, total, rows.Err()
+}
+
+type studioRowScanner interface {
+	Scan(dest ...any) error
+}
+
+func scanStudioSessionRow(row *sql.Row) (*service.ImageStudioSession, error) {
+	item, err := scanStudioSessionScanner(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	return item, err
+}
+
+func scanStudioSessionRows(rows *sql.Rows) (*service.ImageStudioSession, error) {
+	return scanStudioSessionScanner(rows)
+}
+
+func scanStudioSessionScanner(scanner studioRowScanner) (*service.ImageStudioSession, error) {
+	var s service.ImageStudioSession
+	var coverRaw []byte
+	err := scanner.Scan(
+		&s.ID,
+		&s.UserID,
+		&s.Title,
+		&s.RouteMode,
+		&s.GroupID,
+		&s.AccountID,
+		&s.Model,
+		&s.AspectRatio,
+		&s.ImageSize,
+		&s.ImageCount,
+		&s.MultiTurn,
+		&s.CreatedAt,
+		&s.UpdatedAt,
+		&s.TurnCount,
+		&s.LastModel,
+		&coverRaw,
+	)
+	if err != nil {
+		return nil, err
+	}
+	var coverAssets []service.ImageStudioAsset
+	if len(coverRaw) > 0 {
+		_ = json.Unmarshal(coverRaw, &coverAssets)
+		if len(coverAssets) > 0 {
+			s.CoverAsset = &coverAssets[0]
+		}
+	}
+	return &s, nil
+}
+
+func scanStudioTurn(scanner studioRowScanner) (*service.ImageStudioTurn, error) {
+	var t service.ImageStudioTurn
+	var refRaw, outRaw []byte
+	err := scanner.Scan(
+		&t.ID,
+		&t.SessionID,
+		&t.UserID,
+		&t.Prompt,
+		&t.Model,
+		&t.UpstreamModel,
+		&t.RouteMode,
+		&t.GroupID,
+		&t.GroupName,
+		&t.AccountID,
+		&t.AccountName,
+		&t.Platform,
+		&t.AspectRatio,
+		&t.ImageSize,
+		&t.RequestedCount,
+		&t.Status,
+		&t.ResponseText,
+		&t.ErrorMessage,
+		&t.LatencyMs,
+		&refRaw,
+		&outRaw,
+		&t.CreatedAt,
+	)
+	if err != nil {
+		return nil, err
+	}
+	_ = json.Unmarshal(refRaw, &t.ReferenceAssets)
+	_ = json.Unmarshal(outRaw, &t.OutputAssets)
+	t.ReferenceAssets = nonNilStudioAssets(t.ReferenceAssets)
+	t.OutputAssets = nonNilStudioAssets(t.OutputAssets)
+	return &t, nil
+}
+
+func nonNilStudioAssets(in []service.ImageStudioAsset) []service.ImageStudioAsset {
+	if in == nil {
+		return []service.ImageStudioAsset{}
+	}
+	return in
+}
