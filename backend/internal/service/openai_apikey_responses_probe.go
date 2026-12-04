@@ -78,26 +78,39 @@ func openaiResponsesProbePayload(modelID string) []byte {
 // 工具能力探测必须用上游真实存在的模型——用占位模型(DefaultTestModel)打第三方
 // 上游只会拿到 400 model-not-found,无从判定工具能力。优先取账号 model_mapping
 // 的上游模型(值),其中优先通用 GPT 文本模型,同类按字典序取首个具体(非通配符)
-// 模型以保证可复现;无映射时回退
+// 模型以保证可复现;若所有非空映射均为生图模型,返回空串以跳过探测(避免对纯生图
+// 账号发 /v1/responses 探测触发上游生图计费);无映射或仅非生图通配符映射时回退
 // DefaultTestModel(适配 OpenAI 官方 APIKey 账号)。
 func selectResponsesProbeModel(account *Account) string {
 	mapping := account.GetModelMapping()
 	candidates := make([]string, 0, len(mapping))
-	for _, upstream := range mapping {
+	hasNonEmptyMapping := false
+	hasNonImageMapping := false
+	for clientModel, upstream := range mapping {
 		upstream = strings.TrimSpace(upstream)
-		if upstream == "" || strings.Contains(upstream, "*") {
+		if upstream == "" {
+			continue
+		}
+		hasNonEmptyMapping = true
+		if looksLikeStudioImageModel(upstream) || looksLikeStudioImageModel(clientModel) {
+			continue
+		}
+		hasNonImageMapping = true
+		if strings.Contains(upstream, "*") {
 			continue
 		}
 		candidates = append(candidates, upstream)
 	}
 	if len(candidates) == 0 {
+		if hasNonEmptyMapping && !hasNonImageMapping {
+			return ""
+		}
 		return openai.DefaultTestModel
 	}
 	sort.Strings(candidates)
-	// Prefer a general text model over auxiliary entries such as
-	// codex-auto-review or image-only models, which cannot prove tool support.
+	// Prefer a general text model over auxiliary entries such as codex-auto-review.
 	for _, candidate := range candidates {
-		if strings.HasPrefix(candidate, "gpt-") && !isOpenAIImageGenerationModel(candidate) {
+		if strings.HasPrefix(candidate, "gpt-") {
 			return candidate
 		}
 	}
@@ -176,6 +189,10 @@ func (s *AccountTestService) ProbeOpenAIAPIKeyResponsesSupport(ctx context.Conte
 
 	probeURL := buildOpenAIResponsesURL(normalizedBaseURL)
 	probeModel := selectResponsesProbeModel(account)
+	if probeModel == "" {
+		logger.LegacyPrintf("service.openai_probe", "probe_skip_image_only: account_id=%d", accountID)
+		return
+	}
 
 	probeCtx, cancel := context.WithTimeout(ctx, openaiResponsesProbeTimeout)
 	defer cancel()

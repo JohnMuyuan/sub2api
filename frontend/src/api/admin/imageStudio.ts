@@ -12,6 +12,26 @@ export interface ImageStudioAsset {
   url: string
 }
 
+export interface ImageStudioPreset {
+  id: number
+  user_id: number
+  name: string
+  asset_id: string
+  mime_type: string
+  size_bytes: number
+  local_key: string
+  remote_url?: string
+  url: string
+  created_at: string
+  updated_at: string
+}
+
+export interface ImageStudioCreatePresetRequest {
+  name?: string
+  data_url?: string
+  local_key?: string
+}
+
 export interface ImageStudioSession {
   id: number
   user_id: number
@@ -121,6 +141,7 @@ export interface ImageStudioGenerateRequest {
   model: string
   aspect_ratio: string
   image_size: string
+  input_fidelity?: 'auto' | 'low' | 'high'
   count: number
   multi_turn: boolean
   reference_asset_keys?: string[]
@@ -183,6 +204,27 @@ export const imageStudioAPI = {
       params: { page, page_size: pageSize, ...(search ? { search } : {}) }
     })
     return data
+  },
+
+  async listPresets(): Promise<ImageStudioPreset[]> {
+    const { data } = await apiClient.get<ImageStudioPreset[]>('/admin/image-studio/presets')
+    return data
+  },
+
+  async createPreset(payload: ImageStudioCreatePresetRequest): Promise<ImageStudioPreset> {
+    const { data } = await apiClient.post<ImageStudioPreset>('/admin/image-studio/presets', payload, {
+      timeout: 60000
+    })
+    return data
+  },
+
+  async updatePreset(id: number, name: string): Promise<ImageStudioPreset> {
+    const { data } = await apiClient.patch<ImageStudioPreset>(`/admin/image-studio/presets/${id}`, { name })
+    return data
+  },
+
+  async deletePreset(id: number): Promise<void> {
+    await apiClient.delete(`/admin/image-studio/presets/${id}`)
   },
 
   async generate(payload: ImageStudioGenerateRequest): Promise<ImageStudioGenerateResponse> {

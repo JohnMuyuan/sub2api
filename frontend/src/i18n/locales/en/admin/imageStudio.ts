@@ -41,6 +41,8 @@ export default {
     generatingStatus: 'Generating with {model} and saving to server storage...',
     backgroundHint: 'Running in the background on the server; safe to refresh or leave this page',
     useAsRef: 'Use as Reference',
+    copyPrompt: 'Copy Prompt',
+    upstreamModelTitle: 'Mapped upstream model: {model}',
     continueEdit: 'Continue Editing',
     viewLarge: 'Preview',
     download: 'Download',
@@ -55,6 +57,8 @@ export default {
       customModelPlaceholder: 'Optional: custom model ID override',
       aspectRatio: 'Aspect Ratio',
       quality: 'Resolution / Quality',
+      inputFidelity: 'Reference Fidelity',
+      inputFidelityHint: 'Use "High" to strictly preserve clothing, patches, and character details from reference images',
       count: 'Image Count',
       countOption: '{n}',
       persistenceTitle: 'Storage & Audit',
@@ -68,6 +72,11 @@ export default {
       high: 'High',
       medium: 'Medium'
     },
+    fidelityOptions: {
+      auto: 'Auto',
+      low: 'Low',
+      high: 'High'
+    },
     lightbox: {
       title: 'Image Details',
       close: 'Close',
@@ -79,6 +88,25 @@ export default {
       revisedPrompt: 'Model Notes',
       editFromThis: 'Continue Editing from Image'
     },
+    presets: {
+      title: 'Preset References',
+      manage: 'Manage',
+      openPicker: 'Presets',
+      uploadBtn: 'Upload Preset',
+      uploadingBtn: 'Uploading...',
+      namePlaceholder: 'Optional: preset name (defaults to filename)',
+      emptyHint: 'Upload frequently used reference images to reuse with one click without duplicating disk files.',
+      dropHint: 'Click to upload or drop images here to add to presets',
+      selected: 'Selected',
+      select: 'Select',
+      saveAsPreset: 'Save Preset',
+      rename: 'Rename',
+      saveName: 'Save',
+      delete: 'Delete Preset',
+      confirmDelete: 'Delete preset "{name}"? Existing generation history will not be affected.',
+      close: 'Close',
+      countBadge: '{count}'
+    },
     messages: {
       promptRequired: 'Please enter an image prompt',
       modelRequired: 'Please select or enter a model',
@@ -87,7 +115,10 @@ export default {
       sessionDeleted: 'Session deleted',
       turnDeleted: 'Turn deleted',
       cancelled: 'Generation cancelled',
-      generated: 'Image generation completed'
+      generated: 'Image generation completed',
+      presetSaved: 'Saved to preset references',
+      presetRenamed: 'Preset renamed',
+      presetDeleted: 'Preset deleted'
     }
   }
 }

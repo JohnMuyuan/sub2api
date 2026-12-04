@@ -13,6 +13,14 @@ vi.mock('@/stores/app', () => ({
   })
 }))
 
+const copyToClipboardMock = vi.fn().mockResolvedValue(true)
+vi.mock('@/composables/useClipboard', () => ({
+  useClipboard: () => ({
+    copied: { value: false },
+    copyToClipboard: copyToClipboardMock
+  })
+}))
+
 vi.mock('@/api/admin/imageStudio', () => ({
   imageStudioAPI: {
     getCatalog: vi.fn(),
@@ -25,6 +33,10 @@ vi.mock('@/api/admin/imageStudio', () => ({
     cancelTurn: vi.fn(),
     deleteTurn: vi.fn(),
     listGallery: vi.fn(),
+    listPresets: vi.fn(),
+    createPreset: vi.fn(),
+    updatePreset: vi.fn(),
+    deletePreset: vi.fn(),
     generate: vi.fn()
   }
 }))
@@ -72,6 +84,32 @@ describe('ImageStudioView', () => {
         updated_at: '2026-12-03T00:00:00Z'
       }
     ])
+    vi.mocked(imageStudioAPI.listPresets).mockResolvedValue([
+      {
+        id: 21,
+        user_id: 1,
+        name: '女主设定图',
+        asset_id: 'preset-a1',
+        mime_type: 'image/png',
+        size_bytes: 2048,
+        local_key: '2026-12/preset-a1.png',
+        url: '/api/v1/image-studio-assets?key=2026-12%2Fpreset-a1.png&exp=9999999999&sig=p1',
+        created_at: '2026-12-03T00:00:00Z',
+        updated_at: '2026-12-03T00:00:00Z'
+      }
+    ])
+    vi.mocked(imageStudioAPI.createPreset).mockResolvedValue({
+      id: 22,
+      user_id: 1,
+      name: '街角拉面店',
+      asset_id: 'preset-a2',
+      mime_type: 'image/png',
+      size_bytes: 1024,
+      local_key: '2026-12/a1.png',
+      url: '/api/v1/image-studio-assets?key=2026-12%2Fa1.png&exp=9999999999&sig=abc',
+      created_at: '2026-12-03T00:02:00Z',
+      updated_at: '2026-12-03T00:02:00Z'
+    })
     vi.mocked(imageStudioAPI.getSessionDetail).mockResolvedValue({
       session: {
         id: 11,
@@ -197,6 +235,17 @@ describe('ImageStudioView', () => {
 
     expect(wrapper.text()).toContain('街角拉面店')
     expect(wrapper.text()).toContain('画一家雨夜街角拉面店')
+    expect(wrapper.text()).toContain('女主设定图')
+
+    const copyPromptBtn = wrapper.findAll('button').find((b) => b.text().includes('复制提示词'))
+    expect(copyPromptBtn).toBeTruthy()
+    await copyPromptBtn!.trigger('click')
+    await flushPromises()
+    expect(copyToClipboardMock).toHaveBeenCalledWith('画一家雨夜街角拉面店', '已复制')
+
+    const presetBtn = wrapper.findAll('button').find((b) => b.attributes('title') === '女主设定图')
+    expect(presetBtn).toBeTruthy()
+    await presetBtn!.trigger('click')
 
     await wrapper.get('#studioPromptInput').setValue('加上暖黄色灯笼')
     await wrapper.get('form').trigger('submit')
@@ -211,7 +260,18 @@ describe('ImageStudioView', () => {
       model: 'gemini-3-pro-image',
       aspect_ratio: '16:9',
       image_size: '2K',
-      multi_turn: true
+      multi_turn: true,
+      reference_asset_keys: ['2026-12/preset-a1.png'],
+      reference_uploads: []
+    })
+
+    const savePresetBtn = wrapper.findAll('button').find((b) => b.text().includes('存为预设'))
+    expect(savePresetBtn).toBeTruthy()
+    await savePresetBtn!.trigger('click')
+    await flushPromises()
+    expect(imageStudioAPI.createPreset).toHaveBeenCalledWith({
+      name: '画一家雨夜街角拉面店',
+      local_key: '2026-12/a1.png'
     })
     expect(wrapper.text()).toContain('任务已在服务端后台运行')
 
@@ -259,5 +319,137 @@ describe('ImageStudioView', () => {
 
     wrapper.unmount()
     expect(imageStudioAPI.cancelTurn).toHaveBeenCalledTimes(1)
+  })
+
+  it('displays mapped upstream_model and sends input_fidelity for OpenAI models', async () => {
+    window.localStorage.removeItem('sub2api:image-studio:input-fidelity')
+    vi.mocked(imageStudioAPI.getCatalog).mockResolvedValueOnce({
+      groups: [
+        {
+          id: 2,
+          name: 'OpenAI Image Group',
+          platform: 'openai',
+          allow_image_generation: true,
+          account_count: 1,
+          models: ['gpt-image-2.6-sunburst']
+        }
+      ],
+      accounts: [],
+      storage: { s3_enabled: false, local_dir: './data/admin-image-studio' }
+    })
+    vi.mocked(imageStudioAPI.listSessions).mockResolvedValueOnce([
+      {
+        id: 31,
+        user_id: 1,
+        title: '角色测试',
+        route_mode: 'group',
+        group_id: 2,
+        model: 'gpt-image-2.6-sunburst',
+        aspect_ratio: '3:4',
+        image_size: 'high',
+        image_count: 1,
+        multi_turn: true,
+        turn_count: 1,
+        created_at: '2026-12-03T00:00:00Z',
+        updated_at: '2026-12-03T00:00:00Z'
+      }
+    ])
+    vi.mocked(imageStudioAPI.getSessionDetail).mockResolvedValueOnce({
+      session: {
+        id: 31,
+        user_id: 1,
+        title: '角色测试',
+        route_mode: 'group',
+        group_id: 2,
+        model: 'gpt-image-2.6-sunburst',
+        aspect_ratio: '3:4',
+        image_size: 'high',
+        image_count: 1,
+        multi_turn: true,
+        turn_count: 1,
+        created_at: '2026-12-03T00:00:00Z',
+        updated_at: '2026-12-03T00:00:00Z'
+      },
+      turns: [
+        {
+          id: 301,
+          session_id: 31,
+          user_id: 1,
+          prompt: '穿万圣节外套自拍',
+          model: 'gpt-image-2.6-sunburst',
+          upstream_model: 'gpt-image-2.6-upstream',
+          route_mode: 'group',
+          group_name: 'OpenAI Image Group',
+          account_name: '星辰生图',
+          aspect_ratio: '3:4',
+          image_size: 'high',
+          requested_count: 1,
+          status: 'succeeded',
+          latency_ms: 24500,
+          reference_assets: [],
+          output_assets: [],
+          created_at: '2026-12-03T00:00:00Z'
+        }
+      ]
+    })
+    vi.mocked(imageStudioAPI.generate).mockResolvedValueOnce({
+      session: {
+        id: 31,
+        user_id: 1,
+        title: '角色测试',
+        route_mode: 'group',
+        group_id: 2,
+        model: 'gpt-image-2.6-sunburst',
+        aspect_ratio: '3:4',
+        image_size: 'high',
+        image_count: 1,
+        multi_turn: true,
+        turn_count: 2,
+        running_count: 0,
+        created_at: '2026-12-03T00:00:00Z',
+        updated_at: '2026-12-03T00:01:00Z'
+      },
+      turn: {
+        id: 302,
+        session_id: 31,
+        user_id: 1,
+        prompt: '跪地叉腰',
+        model: 'gpt-image-2.6-sunburst',
+        route_mode: 'group',
+        aspect_ratio: '3:4',
+        image_size: 'high',
+        requested_count: 1,
+        status: 'succeeded',
+        latency_ms: 12000,
+        reference_assets: [],
+        output_assets: [],
+        created_at: '2026-12-03T00:01:00Z'
+      }
+    })
+
+    const i18n = createI18n({
+      legacy: false,
+      locale: 'zh',
+      messages: { zh: { ...zhCommon, admin: zhAdmin } },
+      missingWarn: false,
+      fallbackWarn: false
+    })
+    const wrapper = shallowMount(ImageStudioView, {
+      global: { plugins: [i18n], renderStubDefaultSlot: true }
+    })
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('→ gpt-image-2.6-upstream')
+    expect(wrapper.text()).toContain('参考图保真')
+
+    await wrapper.get('#studioPromptInput').setValue('跪地叉腰')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+
+    expect(vi.mocked(imageStudioAPI.generate).mock.calls[0][0]).toMatchObject({
+      model: 'gpt-image-2.6-sunburst',
+      input_fidelity: 'high'
+    })
+    wrapper.unmount()
   })
 })

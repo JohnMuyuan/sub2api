@@ -215,10 +215,30 @@
                     </span>
                   </div>
                   <p class="whitespace-pre-wrap text-sm leading-relaxed text-gray-900 dark:text-gray-100">{{ turn.prompt }}</p>
-                  <div class="mt-1.5 flex flex-wrap items-center gap-2 text-[11px] text-gray-400 dark:text-dark-400">
-                    <span>{{ t('admin.imageStudio.turnIndex', { index: idx + 1 }) }}</span>
-                    <span>·</span>
-                    <span>{{ turn.aspect_ratio }} · {{ turn.image_size }}</span>
+                  <div class="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-gray-400 dark:text-dark-400">
+                    <div class="flex flex-wrap items-center gap-2">
+                      <span>{{ t('admin.imageStudio.turnIndex', { index: idx + 1 }) }}</span>
+                      <span>·</span>
+                      <span>{{ turn.aspect_ratio }} · {{ turn.image_size }}</span>
+                    </div>
+                    <button
+                      type="button"
+                      class="inline-flex min-h-6 min-w-6 items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium transition-colors"
+                      :class="
+                        copiedPromptKey === `turn-${turn.id}`
+                          ? 'text-emerald-600 dark:text-emerald-400'
+                          : 'text-gray-400 hover:bg-gray-100 hover:text-gray-700 dark:text-dark-400 dark:hover:bg-dark-700 dark:hover:text-gray-200'
+                      "
+                      :data-copied="copiedPromptKey === `turn-${turn.id}` ? '' : undefined"
+                      @click="handleCopyPrompt(`turn-${turn.id}`, turn.prompt)"
+                    >
+                      <Icon
+                        :name="copiedPromptKey === `turn-${turn.id}` ? 'check' : 'copy'"
+                        size="xs"
+                        aria-hidden="true"
+                      />
+                      <span>{{ copiedPromptKey === `turn-${turn.id}` ? t('common.copied') : t('admin.imageStudio.copyPrompt') }}</span>
+                    </button>
                   </div>
                 </div>
               </div>
@@ -228,6 +248,13 @@
                 <div class="mb-2.5 flex flex-wrap items-center justify-between gap-2">
                   <div class="flex flex-wrap items-center gap-2">
                     <span class="text-xs font-semibold text-gray-900 dark:text-white">{{ turn.model }}</span>
+                    <span
+                      v-if="turn.upstream_model && turn.upstream_model !== turn.model"
+                      class="badge badge-gray font-mono text-[11px]"
+                      :title="t('admin.imageStudio.upstreamModelTitle', { model: turn.upstream_model })"
+                    >
+                      → {{ turn.upstream_model }}
+                    </span>
                     <span v-if="turn.group_name || turn.account_name" class="badge badge-gray">
                       {{ turn.group_name ? `${turn.group_name}${turn.account_name ? ` / ${turn.account_name}` : ''}` : turn.account_name }}
                     </span>
@@ -303,14 +330,24 @@
                         @click="openLightboxFromTurn(turn, asset)"
                       />
                       <div class="absolute inset-x-2 bottom-2 flex flex-wrap items-center justify-between gap-1.5 rounded-lg bg-gray-900/80 p-1.5 opacity-0 backdrop-blur-sm transition-opacity duration-150 group-hover:opacity-100 focus-within:opacity-100">
-                        <button
-                          type="button"
-                          class="inline-flex items-center gap-1 rounded-md bg-primary-600 px-2.5 py-1 text-xs font-medium text-white transition-colors hover:bg-primary-500"
-                          @click="addAssetToPendingRefs(asset)"
-                        >
-                          <Icon name="edit" size="xs" />
-                          <span>{{ t('admin.imageStudio.useAsRef') }}</span>
-                        </button>
+                        <div class="flex items-center gap-1">
+                          <button
+                            type="button"
+                            class="inline-flex items-center gap-1 rounded-md bg-primary-600 px-2.5 py-1 text-xs font-medium text-white transition-colors hover:bg-primary-500"
+                            @click="addAssetToPendingRefs(asset)"
+                          >
+                            <Icon name="edit" size="xs" />
+                            <span>{{ t('admin.imageStudio.useAsRef') }}</span>
+                          </button>
+                          <button
+                            type="button"
+                            class="inline-flex items-center gap-1 rounded-md bg-white/15 px-2 py-1 text-xs font-medium text-white transition-colors hover:bg-white/25"
+                            @click="saveAssetAsPreset(asset, turn.prompt)"
+                          >
+                            <Icon name="plus" size="xs" />
+                            <span>{{ t('admin.imageStudio.presets.saveAsPreset') }}</span>
+                          </button>
+                        </div>
                         <div class="flex items-center gap-1">
                           <button
                             type="button"
@@ -362,6 +399,16 @@
                   <img :src="refItem.previewUrl" alt="" class="h-6 w-6 rounded object-cover" />
                   <span class="max-w-[120px] truncate">{{ refItem.label }}</span>
                   <button
+                    v-if="!isPendingRefPreset(refItem)"
+                    type="button"
+                    class="rounded p-0.5 hover:bg-primary-100 dark:hover:bg-primary-900/40"
+                    :title="t('admin.imageStudio.presets.saveAsPreset')"
+                    :aria-label="t('admin.imageStudio.presets.saveAsPreset')"
+                    @click="savePendingRefAsPreset(rIdx)"
+                  >
+                    <Icon name="plus" size="xs" />
+                  </button>
+                  <button
                     type="button"
                     class="ml-0.5 rounded p-0.5 hover:bg-primary-100 dark:hover:bg-primary-900/40"
                     :aria-label="t('admin.imageStudio.removeRef')"
@@ -397,6 +444,21 @@
                   <button type="button" class="btn btn-secondary btn-sm" @click="fileInputRef?.click()">
                     <Icon name="upload" size="xs" />
                     <span>{{ t('admin.imageStudio.uploadRef') }}</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="btn btn-sm"
+                    :class="selectedPresetCount > 0 ? 'border border-primary-200 bg-primary-50 text-primary-700 dark:border-primary-800/60 dark:bg-primary-900/20 dark:text-primary-300' : 'btn-secondary'"
+                    @click="openPresetDialog"
+                  >
+                    <Icon name="grid" size="xs" />
+                    <span>{{ t('admin.imageStudio.presets.openPicker') }}</span>
+                    <span
+                      v-if="presets.length > 0"
+                      class="rounded-full bg-gray-200/80 px-1.5 text-[10px] font-semibold text-gray-700 dark:bg-dark-700 dark:text-gray-200"
+                    >
+                      {{ presets.length }}
+                    </span>
                   </button>
                   <button
                     type="button"
@@ -545,6 +607,32 @@
           </div>
         </div>
 
+        <div v-if="isOpenAIModelSelected">
+          <div class="mb-1.5 text-xs font-semibold text-gray-700 dark:text-gray-300">
+            {{ t('admin.imageStudio.routing.inputFidelity') }}
+          </div>
+          <div class="grid grid-cols-3 gap-1.5" role="group" :aria-label="t('admin.imageStudio.routing.inputFidelity')">
+            <button
+              v-for="f in fidelityChoices"
+              :key="f.value"
+              type="button"
+              class="rounded-xl border py-2 text-xs font-medium transition-colors"
+              :class="
+                inputFidelity === f.value
+                  ? 'border-primary-500 bg-primary-50 text-primary-700 dark:bg-primary-900/20 dark:text-primary-300'
+                  : 'border-gray-200 bg-gray-50 text-gray-600 hover:bg-gray-100 dark:border-dark-700 dark:bg-dark-800 dark:text-gray-300 dark:hover:bg-dark-700'
+              "
+              :aria-pressed="inputFidelity === f.value"
+              @click="setInputFidelity(f.value)"
+            >
+              {{ f.label }}
+            </button>
+          </div>
+          <p class="mt-1 text-[11px] leading-relaxed text-gray-400 dark:text-dark-400">
+            {{ t('admin.imageStudio.routing.inputFidelityHint') }}
+          </p>
+        </div>
+
         <div>
           <div class="mb-1.5 text-xs font-semibold text-gray-700 dark:text-gray-300">
             {{ t('admin.imageStudio.routing.count') }}
@@ -566,6 +654,66 @@
             </button>
           </div>
         </div>
+
+        <details
+          :open="presets.length > 0"
+          class="rounded-xl border border-gray-200 bg-gray-50/70 p-3 dark:border-dark-700 dark:bg-dark-800/50"
+        >
+          <summary class="flex cursor-pointer list-none items-center justify-between gap-2 text-xs font-semibold text-gray-700 dark:text-gray-200">
+            <span class="flex items-center gap-1.5">
+              <span>{{ t('admin.imageStudio.presets.title') }}</span>
+              <span v-if="presets.length > 0" class="badge badge-gray text-[10px]">
+                {{ t('admin.imageStudio.presets.countBadge', { count: presets.length }) }}
+              </span>
+            </span>
+            <button
+              type="button"
+              class="text-[11px] font-medium text-primary-600 hover:text-primary-500 dark:text-primary-400"
+              @click.prevent.stop="openPresetDialog"
+            >
+              {{ t('admin.imageStudio.presets.manage') }}
+            </button>
+          </summary>
+
+          <div class="mt-2.5">
+            <div v-if="presets.length === 0" class="space-y-2 text-[11px] leading-relaxed text-gray-500 dark:text-dark-400">
+              <p>{{ t('admin.imageStudio.presets.emptyHint') }}</p>
+              <button type="button" class="btn btn-secondary btn-sm w-full" @click="openPresetDialog">
+                <Icon name="upload" size="xs" />
+                <span>{{ t('admin.imageStudio.presets.uploadBtn') }}</span>
+              </button>
+            </div>
+
+            <div v-else class="grid grid-cols-3 gap-1.5">
+              <button
+                v-for="preset in presets"
+                :key="preset.id"
+                type="button"
+                class="group relative overflow-hidden rounded-lg border bg-white text-left transition-all dark:bg-dark-900"
+                :class="
+                  isPresetSelected(preset)
+                    ? 'border-primary-500 ring-2 ring-primary-500/25'
+                    : 'border-gray-200 hover:border-gray-300 dark:border-dark-700 dark:hover:border-dark-500'
+                "
+                :title="preset.name"
+                @click="togglePresetRef(preset)"
+              >
+                <div class="aspect-square overflow-hidden bg-gray-100 dark:bg-dark-800">
+                  <img :src="preset.url" :alt="preset.name" loading="lazy" class="h-full w-full object-cover" />
+                </div>
+                <span
+                  v-if="isPresetSelected(preset)"
+                  class="absolute right-1 top-1 flex h-4 w-4 items-center justify-center rounded-full bg-primary-600 text-white shadow-sm"
+                >
+                  <Icon name="check" size="xs" />
+                </span>
+                <div class="truncate px-1.5 py-1 text-[10px] font-medium text-gray-700 dark:text-gray-200">
+                  {{ preset.name }}
+                </div>
+              </button>
+            </div>
+          </div>
+        </details>
 
         <div class="mt-auto rounded-xl border border-gray-200 bg-gray-50 p-3 text-xs leading-relaxed text-gray-600 dark:border-dark-700 dark:bg-dark-800/70 dark:text-dark-300">
           <div class="mb-1 font-semibold text-gray-900 dark:text-white">{{ t('admin.imageStudio.routing.persistenceTitle') }}</div>
@@ -595,7 +743,27 @@
             </button>
           </div>
 
-          <p class="whitespace-pre-wrap text-xs leading-relaxed text-gray-600 dark:text-gray-300">{{ lightboxData.prompt }}</p>
+          <div class="space-y-1.5">
+            <p class="whitespace-pre-wrap text-xs leading-relaxed text-gray-600 dark:text-gray-300">{{ lightboxData.prompt }}</p>
+            <button
+              type="button"
+              class="inline-flex min-h-6 min-w-6 items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium transition-colors"
+              :class="
+                copiedPromptKey === 'lightbox'
+                  ? 'text-emerald-600 dark:text-emerald-400'
+                  : 'text-gray-500 hover:bg-gray-100 hover:text-gray-700 dark:text-dark-400 dark:hover:bg-dark-700 dark:hover:text-gray-200'
+              "
+              :data-copied="copiedPromptKey === 'lightbox' ? '' : undefined"
+              @click="handleCopyPrompt('lightbox', lightboxData.prompt)"
+            >
+              <Icon
+                :name="copiedPromptKey === 'lightbox' ? 'check' : 'copy'"
+                size="xs"
+                aria-hidden="true"
+              />
+              <span>{{ copiedPromptKey === 'lightbox' ? t('common.copied') : t('admin.imageStudio.copyPrompt') }}</span>
+            </button>
+          </div>
 
           <dl class="space-y-2 border-t border-gray-100 pt-2 text-xs dark:border-dark-700">
             <div class="flex justify-between gap-2">
@@ -626,6 +794,14 @@
               <Icon name="edit" size="xs" />
               <span>{{ t('admin.imageStudio.lightbox.editFromThis') }}</span>
             </button>
+            <button
+              type="button"
+              class="btn btn-secondary btn-sm w-full"
+              @click="saveAssetAsPreset(lightboxData.asset, lightboxData.prompt)"
+            >
+              <Icon name="plus" size="xs" />
+              <span>{{ t('admin.imageStudio.presets.saveAsPreset') }}</span>
+            </button>
             <a :href="downloadUrlFor(lightboxData.asset.url)" download class="btn btn-secondary btn-sm w-full">
               <Icon name="download" size="xs" />
               <span>{{ t('admin.imageStudio.download') }}</span>
@@ -634,6 +810,160 @@
         </div>
       </div>
     </dialog>
+
+    <!-- Preset Reference Library Native Dialog -->
+    <dialog
+      ref="presetDialogRef"
+      v-bind="{ closedby: 'any' }"
+      aria-labelledby="presetDialogTitle"
+      class="studio-modal m-auto w-[min(760px,94vw)] max-h-[86dvh] overflow-hidden rounded-2xl border border-gray-200 bg-white p-0 text-gray-900 shadow-2xl backdrop:bg-black/60 backdrop:backdrop-blur-xs dark:border-dark-700 dark:bg-dark-800 dark:text-gray-100"
+      @pointerdown="handlePresetDialogPointerDown"
+      @pointerup="handlePresetDialogPointerUp"
+    >
+      <div class="flex max-h-[86dvh] flex-col">
+        <div class="flex items-center justify-between gap-3 border-b border-gray-200 px-5 py-3.5 dark:border-dark-700">
+          <div class="flex items-center gap-2">
+            <h1 id="presetDialogTitle" class="text-sm font-semibold text-gray-900 dark:text-white">
+              {{ t('admin.imageStudio.presets.title') }}
+            </h1>
+            <span class="badge badge-gray">{{ t('admin.imageStudio.presets.countBadge', { count: presets.length }) }}</span>
+          </div>
+          <button type="button" class="btn btn-secondary btn-sm px-2.5 py-1" @click="closePresetDialog">
+            <Icon name="x" size="xs" />
+            <span>{{ t('admin.imageStudio.presets.close') }}</span>
+          </button>
+        </div>
+
+        <div class="space-y-4 overflow-y-auto p-5">
+          <div
+            class="rounded-xl border border-dashed p-3.5 transition-colors"
+            :class="
+              isPresetDragging
+                ? 'border-primary-500 bg-primary-50/50 dark:bg-primary-900/20'
+                : 'border-gray-300 bg-gray-50/70 dark:border-dark-600 dark:bg-dark-900/50'
+            "
+            @dragover.prevent="isPresetDragging = true"
+            @dragleave="isPresetDragging = false"
+            @drop.prevent="handlePresetDrop"
+          >
+            <input
+              ref="presetFileInputRef"
+              type="file"
+              accept="image/*"
+              multiple
+              class="hidden"
+              @change="handlePresetFileSelect"
+            />
+            <div class="flex flex-col gap-2.5 sm:flex-row sm:items-center">
+              <input
+                v-model="presetNameInput"
+                type="text"
+                maxlength="80"
+                class="input flex-1 py-2 text-xs"
+                :placeholder="t('admin.imageStudio.presets.namePlaceholder')"
+              />
+              <button
+                type="button"
+                autofocus
+                class="btn btn-primary btn-sm shrink-0 px-3.5 py-2"
+                :disabled="uploadingPreset"
+                @click="presetFileInputRef?.click()"
+              >
+                <Icon name="upload" size="xs" />
+                <span>{{ uploadingPreset ? t('admin.imageStudio.presets.uploadingBtn') : t('admin.imageStudio.presets.uploadBtn') }}</span>
+              </button>
+            </div>
+            <p class="mt-2 text-[11px] text-gray-500 dark:text-dark-400">
+              {{ t('admin.imageStudio.presets.dropHint') }}
+            </p>
+          </div>
+
+          <div v-if="presets.length === 0" class="empty-state py-10">
+            <Icon name="grid" size="lg" class="mb-2 text-gray-300 dark:text-dark-600" />
+            <div class="empty-state-description">{{ t('admin.imageStudio.presets.emptyHint') }}</div>
+          </div>
+
+          <div v-else class="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4">
+            <article
+              v-for="preset in presets"
+              :key="preset.id"
+              class="flex flex-col overflow-hidden rounded-xl border bg-white transition-colors dark:bg-dark-900"
+              :class="
+                isPresetSelected(preset)
+                  ? 'border-primary-500 ring-2 ring-primary-500/20'
+                  : 'border-gray-200 dark:border-dark-700'
+              "
+            >
+              <button
+                type="button"
+                class="group relative aspect-square overflow-hidden bg-gray-100 dark:bg-dark-800"
+                @click="togglePresetRef(preset)"
+              >
+                <img :src="preset.url" :alt="preset.name" loading="lazy" class="h-full w-full object-cover transition-transform duration-150 group-hover:scale-[1.02]" />
+                <span
+                  class="absolute right-1.5 top-1.5 inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium shadow-sm"
+                  :class="
+                    isPresetSelected(preset)
+                      ? 'bg-primary-600 text-white'
+                      : 'bg-gray-900/70 text-white opacity-0 transition-opacity group-hover:opacity-100'
+                  "
+                >
+                  <Icon v-if="isPresetSelected(preset)" name="check" size="xs" />
+                  <span>{{ isPresetSelected(preset) ? t('admin.imageStudio.presets.selected') : t('admin.imageStudio.presets.select') }}</span>
+                </span>
+              </button>
+
+              <div class="flex flex-col gap-1.5 p-2">
+                <form
+                  v-if="editingPresetId === preset.id"
+                  class="flex items-center gap-1"
+                  @submit.prevent="commitRenamePreset(preset)"
+                >
+                  <input
+                    v-model="editingPresetName"
+                    type="text"
+                    maxlength="80"
+                    class="input min-w-0 flex-1 px-2 py-1 text-xs"
+                    @keydown.esc.stop.prevent="cancelRenamePreset"
+                  />
+                  <button type="submit" class="btn btn-primary btn-sm px-2 py-1 text-[11px]">
+                    {{ t('admin.imageStudio.presets.saveName') }}
+                  </button>
+                </form>
+
+                <div v-else class="flex items-center justify-between gap-1">
+                  <span class="truncate text-xs font-medium text-gray-800 dark:text-gray-200" :title="preset.name">
+                    {{ preset.name }}
+                  </span>
+                  <div class="flex shrink-0 items-center gap-0.5">
+                    <button
+                      type="button"
+                      class="rounded p-1 text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-700 dark:hover:bg-dark-800 dark:hover:text-gray-200"
+                      :title="t('admin.imageStudio.presets.rename')"
+                      :aria-label="t('admin.imageStudio.presets.rename')"
+                      @click="startRenamePreset(preset)"
+                    >
+                      <Icon name="edit" size="xs" />
+                    </button>
+                    <button
+                      type="button"
+                      class="rounded p-1 text-gray-400 transition-colors hover:bg-gray-100 hover:text-red-500 dark:hover:bg-dark-800"
+                      :title="t('admin.imageStudio.presets.delete')"
+                      :aria-label="t('admin.imageStudio.presets.delete')"
+                      @click="handleDeletePreset(preset)"
+                    >
+                      <Icon name="trash" size="xs" />
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </article>
+          </div>
+        </div>
+      </div>
+    </dialog>
+
+    <span class="sr-only" role="status">{{ copyLiveStatus }}</span>
   </AppLayout>
 </template>
 
@@ -642,12 +972,14 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import Icon from '@/components/icons/Icon.vue'
+import { useClipboard } from '@/composables/useClipboard'
 import { useAppStore } from '@/stores/app'
 import {
   imageStudioAPI,
   type ImageStudioAsset,
   type ImageStudioCatalog,
   type ImageStudioGalleryItem,
+  type ImageStudioPreset,
   type ImageStudioSession,
   type ImageStudioTurn
 } from '@/api/admin/imageStudio'
@@ -671,6 +1003,7 @@ interface LightboxState {
 
 const { t } = useI18n()
 const appStore = useAppStore()
+const { copyToClipboard } = useClipboard()
 
 const catalog = ref<ImageStudioCatalog>({
   groups: [],
@@ -684,6 +1017,16 @@ const activeSession = ref<ImageStudioSession | null>(null)
 const activeTurns = ref<ImageStudioTurn[]>([])
 const galleryItems = ref<ImageStudioGalleryItem[]>([])
 const galleryTotal = ref(0)
+const presets = ref<ImageStudioPreset[]>([])
+const uploadingPreset = ref(false)
+const presetNameInput = ref('')
+const isPresetDragging = ref(false)
+const editingPresetId = ref<number | null>(null)
+const editingPresetName = ref('')
+const copiedPromptKey = ref<string | null>(null)
+const copyLiveStatus = ref('')
+let copyResetTimer: ReturnType<typeof setTimeout> | null = null
+let lastCopyAnnouncement = ''
 
 const searchQuery = ref('')
 const loadingSession = ref(false)
@@ -692,6 +1035,21 @@ const submitting = ref(false)
 const cancellingTurnIds = ref<number[]>([])
 const isDraggingOver = ref(false)
 
+const INPUT_FIDELITY_STORAGE_KEY = 'sub2api:image-studio:input-fidelity'
+type StudioInputFidelity = 'auto' | 'low' | 'high'
+
+function readStoredInputFidelity(): StudioInputFidelity {
+  try {
+    const raw = window.localStorage.getItem(INPUT_FIDELITY_STORAGE_KEY)
+    if (raw === 'auto' || raw === 'low' || raw === 'high') {
+      return raw
+    }
+  } catch {
+    // Ignore storage access errors.
+  }
+  return 'high'
+}
+
 const routeMode = ref<'group' | 'account'>('group')
 const selectedGroupId = ref<number | null>(null)
 const selectedAccountId = ref<number | null>(null)
@@ -699,6 +1057,7 @@ const selectedModel = ref('')
 const customModel = ref('')
 const aspectRatio = ref('1:1')
 const imageSize = ref('1K')
+const inputFidelity = ref<StudioInputFidelity>(readStoredInputFidelity())
 const imageCount = ref(1)
 const multiTurn = ref(true)
 
@@ -709,8 +1068,11 @@ const stageScrollRef = ref<HTMLElement | null>(null)
 const composerFormRef = ref<HTMLFormElement | null>(null)
 const promptInputRef = ref<HTMLTextAreaElement | null>(null)
 const fileInputRef = ref<HTMLInputElement | null>(null)
+const presetFileInputRef = ref<HTMLInputElement | null>(null)
 const lightboxDialogRef = ref<HTMLDialogElement | null>(null)
+const presetDialogRef = ref<HTMLDialogElement | null>(null)
 const lightboxData = ref<LightboxState | null>(null)
+let presetPressedOutside = false
 
 const POLL_INTERVAL_MS = 2000
 const clockNow = ref(Date.now())
@@ -727,6 +1089,9 @@ let lastCompositionEndAt: number | null = null
 const hasRunningInActiveSession = computed(() => activeTurns.value.some((item) => item.status === 'running'))
 const hasAnyRunningSession = computed(
   () => hasRunningInActiveSession.value || sessions.value.some((sess) => (sess.running_count ?? 0) > 0)
+)
+const selectedPresetCount = computed(() =>
+  presets.value.filter((preset) => pendingRefs.value.some((r) => r.localKey === preset.local_key)).length
 )
 
 const aspectRatioOptions = [
@@ -772,6 +1137,21 @@ const qualityChoices = computed(() => {
   ]
 })
 
+const fidelityChoices = computed<Array<{ value: StudioInputFidelity; label: string }>>(() => [
+  { value: 'auto', label: t('admin.imageStudio.fidelityOptions.auto') },
+  { value: 'low', label: t('admin.imageStudio.fidelityOptions.low') },
+  { value: 'high', label: t('admin.imageStudio.fidelityOptions.high') }
+])
+
+function setInputFidelity(value: StudioInputFidelity) {
+  inputFidelity.value = value
+  try {
+    window.localStorage.setItem(INPUT_FIDELITY_STORAGE_KEY, value)
+  } catch {
+    // Ignore storage access errors.
+  }
+}
+
 function syncModelForTarget() {
   const models = availableModels.value
   if (models.length > 0 && !models.includes(selectedModel.value)) {
@@ -795,11 +1175,13 @@ function setRouteMode(mode: 'group' | 'account') {
 
 async function loadInitialData() {
   try {
-    const [cat, sessionList] = await Promise.all([
+    const [cat, sessionList, presetList] = await Promise.all([
       imageStudioAPI.getCatalog(),
-      imageStudioAPI.listSessions()
+      imageStudioAPI.listSessions(),
+      imageStudioAPI.listPresets().catch(() => [])
     ])
     catalog.value = cat
+    presets.value = presetList || []
     if (cat.groups.length > 0) {
       routeMode.value = 'group'
       selectedGroupId.value = cat.groups[0].id
@@ -954,6 +1336,7 @@ async function handleGenerate() {
       model: effectiveModel.value,
       aspect_ratio: aspectRatio.value,
       image_size: imageSize.value,
+      input_fidelity: isOpenAIModelSelected.value ? inputFidelity.value : undefined,
       count: imageCount.value,
       multi_turn: multiTurn.value,
       reference_asset_keys: refKeys,
@@ -1182,6 +1565,221 @@ function clearPendingRefs() {
   pendingRefs.value = []
 }
 
+async function handleCopyPrompt(key: string, prompt: string) {
+  const text = prompt.trim()
+  if (!text) return
+  if (copyResetTimer) {
+    clearTimeout(copyResetTimer)
+    copyResetTimer = null
+  }
+  const ok = await copyToClipboard(text, t('common.copied'))
+  let announcement = ok ? t('common.copied') : t('common.copyFailed')
+  if (announcement === lastCopyAnnouncement) {
+    announcement += '\u00A0'
+  }
+  lastCopyAnnouncement = announcement
+  copyLiveStatus.value = announcement
+  copiedPromptKey.value = ok ? key : null
+  copyResetTimer = setTimeout(() => {
+    copiedPromptKey.value = null
+    copyLiveStatus.value = ''
+    copyResetTimer = null
+  }, 2000)
+}
+
+function isPresetSelected(preset: ImageStudioPreset) {
+  return pendingRefs.value.some((r) => r.localKey === preset.local_key)
+}
+
+function isPendingRefPreset(item: PendingRefItem) {
+  return Boolean(item.localKey && presets.value.some((p) => p.local_key === item.localKey))
+}
+
+function togglePresetRef(preset: ImageStudioPreset) {
+  const existingIdx = pendingRefs.value.findIndex((r) => r.localKey === preset.local_key)
+  if (existingIdx >= 0) {
+    pendingRefs.value.splice(existingIdx, 1)
+    return
+  }
+  pendingRefs.value.push({
+    label: preset.name,
+    previewUrl: preset.url,
+    localKey: preset.local_key
+  })
+}
+
+function upsertPreset(preset: ImageStudioPreset) {
+  const idx = presets.value.findIndex((item) => item.id === preset.id)
+  if (idx >= 0) {
+    presets.value.splice(idx, 1)
+  }
+  presets.value.unshift(preset)
+}
+
+function openPresetDialog() {
+  presetDialogRef.value?.showModal()
+}
+
+function closePresetDialog() {
+  cancelRenamePreset()
+  presetDialogRef.value?.close()
+}
+
+function isOutsideDialogRect(event: MouseEvent | PointerEvent, dialog: HTMLDialogElement) {
+  const rect = dialog.getBoundingClientRect()
+  return (
+    event.clientX < rect.left ||
+    event.clientX > rect.right ||
+    event.clientY < rect.top ||
+    event.clientY > rect.bottom
+  )
+}
+
+function handlePresetDialogPointerDown(event: PointerEvent) {
+  const dialog = presetDialogRef.value
+  if (!dialog || 'closedBy' in HTMLDialogElement.prototype) return
+  presetPressedOutside = isOutsideDialogRect(event, dialog)
+}
+
+function handlePresetDialogPointerUp(event: PointerEvent) {
+  const dialog = presetDialogRef.value
+  if (!dialog || 'closedBy' in HTMLDialogElement.prototype) return
+  if (presetPressedOutside && isOutsideDialogRect(event, dialog)) {
+    closePresetDialog()
+  }
+  presetPressedOutside = false
+}
+
+function readFileAsDataURL(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(String(reader.result || ''))
+    reader.onerror = () => reject(reader.error || new Error('failed to read file'))
+    reader.readAsDataURL(file)
+  })
+}
+
+function stripFileExtension(filename: string) {
+  return filename.replace(/\.[^/.]+$/, '').trim()
+}
+
+async function uploadPresetFiles(files: FileList | File[]) {
+  const imageFiles = Array.from(files).filter((file) => file.type.startsWith('image/'))
+  if (imageFiles.length === 0 || uploadingPreset.value) return
+  uploadingPreset.value = true
+  try {
+    const customName = presetNameInput.value.trim()
+    for (const file of imageFiles) {
+      const dataUrl = await readFileAsDataURL(file)
+      if (!dataUrl) continue
+      const name = (imageFiles.length === 1 && customName) || stripFileExtension(file.name) || file.name
+      const created = await imageStudioAPI.createPreset({ name, data_url: dataUrl })
+      upsertPreset(created)
+    }
+    presetNameInput.value = ''
+    appStore.showSuccess(t('admin.imageStudio.messages.presetSaved'))
+  } catch (err: any) {
+    appStore.showError(err?.response?.data?.message || err?.message || t('common.unknownError'))
+  } finally {
+    uploadingPreset.value = false
+  }
+}
+
+function handlePresetFileSelect(event: Event) {
+  const input = event.target as HTMLInputElement
+  if (input.files) {
+    void uploadPresetFiles(input.files)
+  }
+  input.value = ''
+}
+
+function handlePresetDrop(event: DragEvent) {
+  isPresetDragging.value = false
+  if (event.dataTransfer?.files?.length) {
+    void uploadPresetFiles(event.dataTransfer.files)
+  }
+}
+
+async function saveAssetAsPreset(asset: ImageStudioAsset, fallbackName = '') {
+  if (!asset.local_key) return
+  try {
+    const rawName = (fallbackName || asset.label || '').trim().slice(0, 40)
+    const created = await imageStudioAPI.createPreset({
+      name: rawName,
+      local_key: asset.local_key
+    })
+    upsertPreset(created)
+    appStore.showSuccess(t('admin.imageStudio.messages.presetSaved'))
+  } catch (err: any) {
+    appStore.showError(err?.response?.data?.message || err?.message || t('common.unknownError'))
+  }
+}
+
+async function savePendingRefAsPreset(idx: number) {
+  const item = pendingRefs.value[idx]
+  if (!item) return
+  try {
+    const created = item.localKey
+      ? await imageStudioAPI.createPreset({ name: stripFileExtension(item.label) || item.label, local_key: item.localKey })
+      : await imageStudioAPI.createPreset({ name: stripFileExtension(item.label) || item.label, data_url: item.dataUrl })
+    upsertPreset(created)
+    pendingRefs.value.splice(idx, 1, {
+      label: created.name,
+      previewUrl: created.url,
+      localKey: created.local_key
+    })
+    appStore.showSuccess(t('admin.imageStudio.messages.presetSaved'))
+  } catch (err: any) {
+    appStore.showError(err?.response?.data?.message || err?.message || t('common.unknownError'))
+  }
+}
+
+function startRenamePreset(preset: ImageStudioPreset) {
+  editingPresetId.value = preset.id
+  editingPresetName.value = preset.name
+}
+
+function cancelRenamePreset() {
+  editingPresetId.value = null
+  editingPresetName.value = ''
+}
+
+async function commitRenamePreset(preset: ImageStudioPreset) {
+  const name = editingPresetName.value.trim()
+  if (!name) return
+  try {
+    const updated = await imageStudioAPI.updatePreset(preset.id, name)
+    const idx = presets.value.findIndex((item) => item.id === preset.id)
+    if (idx >= 0) {
+      presets.value.splice(idx, 1, updated)
+    }
+    pendingRefs.value.forEach((refItem) => {
+      if (refItem.localKey === updated.local_key) {
+        refItem.label = updated.name
+      }
+    })
+    cancelRenamePreset()
+    appStore.showSuccess(t('admin.imageStudio.messages.presetRenamed'))
+  } catch (err: any) {
+    appStore.showError(err?.response?.data?.message || err?.message || t('common.unknownError'))
+  }
+}
+
+async function handleDeletePreset(preset: ImageStudioPreset) {
+  if (!window.confirm(t('admin.imageStudio.presets.confirmDelete', { name: preset.name }))) return
+  try {
+    await imageStudioAPI.deletePreset(preset.id)
+    presets.value = presets.value.filter((item) => item.id !== preset.id)
+    pendingRefs.value = pendingRefs.value.filter((refItem) => refItem.localKey !== preset.local_key)
+    if (editingPresetId.value === preset.id) {
+      cancelRenamePreset()
+    }
+    appStore.showSuccess(t('admin.imageStudio.messages.presetDeleted'))
+  } catch (err: any) {
+    appStore.showError(err?.response?.data?.message || err?.message || t('common.unknownError'))
+  }
+}
+
 function ingestImageFiles(files: FileList | File[]) {
   Array.from(files).forEach((file) => {
     if (!file.type.startsWith('image/')) return
@@ -1246,12 +1844,16 @@ function handlePromptKeydown(event: KeyboardEvent) {
   }
 }
 
+function formatModelDisplay(model: string, upstreamModel?: string) {
+  return upstreamModel && upstreamModel !== model ? `${model} → ${upstreamModel}` : model
+}
+
 function openLightboxFromTurn(turn: ImageStudioTurn, asset: ImageStudioAsset) {
   lightboxData.value = {
     sessionId: turn.session_id,
     asset,
     prompt: turn.prompt,
-    model: turn.model,
+    model: formatModelDisplay(turn.model, turn.upstream_model),
     routeLabel: turn.group_name
       ? `${turn.group_name}${turn.account_name ? ` / ${turn.account_name}` : ''}`
       : turn.account_name || '',
@@ -1266,7 +1868,7 @@ function openLightboxFromGallery(item: ImageStudioGalleryItem) {
     sessionId: item.session_id,
     asset: item.asset,
     prompt: item.prompt,
-    model: item.model,
+    model: formatModelDisplay(item.model, item.upstream_model),
     routeLabel: item.group_name
       ? `${item.group_name}${item.account_name ? ` / ${item.account_name}` : ''}`
       : item.account_name || '',
@@ -1352,6 +1954,7 @@ onUnmounted(() => {
   if (pollTimer) clearTimeout(pollTimer)
   if (elapsedTimer) clearInterval(elapsedTimer)
   if (searchDebounceTimer) clearTimeout(searchDebounceTimer)
+  if (copyResetTimer) clearTimeout(copyResetTimer)
 })
 </script>
 
@@ -1362,5 +1965,14 @@ onUnmounted(() => {
   width: 100%;
   min-block-size: 2.5lh;
   max-block-size: 8lh;
+}
+
+dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
 }
 </style>

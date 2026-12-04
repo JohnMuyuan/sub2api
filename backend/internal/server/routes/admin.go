@@ -1065,6 +1065,10 @@ func registerImageStudioRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 		studio.POST("/turns/:id/cancel", h.Admin.ImageStudio.CancelTurn)
 		studio.DELETE("/turns/:id", h.Admin.ImageStudio.DeleteTurn)
 		studio.GET("/gallery", h.Admin.ImageStudio.ListGallery)
+		studio.GET("/presets", h.Admin.ImageStudio.ListPresets)
+		studio.POST("/presets", h.Admin.ImageStudio.CreatePreset)
+		studio.PATCH("/presets/:id", h.Admin.ImageStudio.UpdatePreset)
+		studio.DELETE("/presets/:id", h.Admin.ImageStudio.DeletePreset)
 		studio.POST("/generate", h.Admin.ImageStudio.Generate)
 	}
 }

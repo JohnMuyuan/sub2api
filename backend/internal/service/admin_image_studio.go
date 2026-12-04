@@ -58,6 +58,7 @@ const (
 var (
 	ErrImageStudioSessionNotFound = infraerrors.NotFound("IMAGE_STUDIO_SESSION_NOT_FOUND", "image studio session not found")
 	ErrImageStudioTurnNotFound    = infraerrors.NotFound("IMAGE_STUDIO_TURN_NOT_FOUND", "image studio turn not found")
+	ErrImageStudioPresetNotFound  = infraerrors.NotFound("IMAGE_STUDIO_PRESET_NOT_FOUND", "image studio preset not found")
 	ErrImageStudioAssetForbidden  = infraerrors.Forbidden("IMAGE_STUDIO_ASSET_FORBIDDEN", "invalid or expired image asset signature")
 	ErrImageStudioAssetNotFound   = infraerrors.NotFound("IMAGE_STUDIO_ASSET_NOT_FOUND", "image studio asset not found")
 )
@@ -71,6 +72,27 @@ type ImageStudioAsset struct {
 	RemoteURL     string `json:"remote_url,omitempty"`
 	RevisedPrompt string `json:"revised_prompt,omitempty"`
 	URL           string `json:"url,omitempty"`
+}
+
+type ImageStudioPreset struct {
+	ID        int64     `json:"id"`
+	UserID    int64     `json:"user_id"`
+	Name      string    `json:"name"`
+	AssetID   string    `json:"asset_id"`
+	MimeType  string    `json:"mime_type"`
+	SizeBytes int64     `json:"size_bytes"`
+	LocalKey  string    `json:"local_key"`
+	RemoteURL string    `json:"remote_url,omitempty"`
+	SHA256    string    `json:"-"`
+	URL       string    `json:"url"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+type ImageStudioCreatePresetInput struct {
+	Name     string `json:"name"`
+	DataURL  string `json:"data_url"`
+	LocalKey string `json:"local_key"`
 }
 
 type ImageStudioSession struct {
@@ -188,6 +210,7 @@ type ImageStudioGenerateInput struct {
 	Model              string                   `json:"model"`
 	AspectRatio        string                   `json:"aspect_ratio"`
 	ImageSize          string                   `json:"image_size"`
+	InputFidelity      string                   `json:"input_fidelity"`
 	Count              int                      `json:"count"`
 	MultiTurn          bool                     `json:"multi_turn"`
 	ReferenceAssetKeys []string                 `json:"reference_asset_keys"`
@@ -212,6 +235,13 @@ type AdminImageStudioRepository interface {
 	DeleteTurn(ctx context.Context, turnID int64) ([]ImageStudioAsset, error)
 	FailRunningTurns(ctx context.Context, reason string) error
 	ListGalleryTurns(ctx context.Context, search string, offset, limit int) ([]*ImageStudioGalleryTurnRow, int64, error)
+	ListPresets(ctx context.Context) ([]*ImageStudioPreset, error)
+	CreatePreset(ctx context.Context, preset *ImageStudioPreset) (*ImageStudioPreset, error)
+	UpdatePresetName(ctx context.Context, id int64, name string) (*ImageStudioPreset, error)
+	DeletePreset(ctx context.Context, id int64) (*ImageStudioPreset, error)
+	FindPresetByLocalKey(ctx context.Context, localKey string) (*ImageStudioPreset, error)
+	FindPresetBySHA256(ctx context.Context, sum string) (*ImageStudioPreset, error)
+	ListReferencedLocalKeys(ctx context.Context, keys []string) (map[string]struct{}, error)
 }
 
 type activeStudioTask struct {
@@ -237,7 +267,7 @@ type AdminImageStudioService struct {
 	recovered     bool
 	activeMu      sync.Mutex
 	activeTasks   map[int64]activeStudioTask
-	batchRunner   func(ctx context.Context, group *Group, account *Account, model, prompt, aspectRatio, imageSize string, count int, refs []studioBinaryRef, history []studioTurnText) (*studioAccountRunResult, error)
+	batchRunner   func(ctx context.Context, group *Group, account *Account, model, prompt, aspectRatio, imageSize, inputFidelity string, count int, refs []studioBinaryRef, history []studioTurnText) (*studioAccountRunResult, error)
 }
 
 func NewAdminImageStudioService(
@@ -374,6 +404,34 @@ func (s *AdminImageStudioService) decorateTurn(turn *ImageStudioTurn) *ImageStud
 	return turn
 }
 
+func (s *AdminImageStudioService) decoratePreset(preset *ImageStudioPreset) *ImageStudioPreset {
+	if preset == nil {
+		return nil
+	}
+	preset.URL = s.assetPublicURL(ImageStudioAsset{
+		LocalKey:  preset.LocalKey,
+		RemoteURL: preset.RemoteURL,
+	})
+	return preset
+}
+
+func (s *AdminImageStudioService) localFileExists(localKey string) bool {
+	if strings.TrimSpace(localKey) == "" {
+		return false
+	}
+	fullPath, err := s.resolveSafeLocalPath(localKey)
+	if err != nil {
+		return false
+	}
+	info, err := os.Stat(fullPath)
+	return err == nil && !info.IsDir()
+}
+
+func studioSHA256Hex(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
 func (s *AdminImageStudioService) assetPublicURL(asset ImageStudioAsset) string {
 	if asset.LocalKey != "" {
 		if fullPath, err := s.resolveSafeLocalPath(asset.LocalKey); err == nil {
@@ -471,6 +529,46 @@ func (s *AdminImageStudioService) cleanupLocalFiles(assets []ImageStudioAsset) {
 		}
 		seen[a.LocalKey] = struct{}{}
 		if fullPath, err := s.resolveSafeLocalPath(a.LocalKey); err == nil {
+			_ = os.Remove(fullPath)
+		}
+	}
+}
+
+func (s *AdminImageStudioService) cleanupUnreferencedLocalFiles(assets []ImageStudioAsset) {
+	keys := make([]string, 0, len(assets))
+	seen := make(map[string]struct{}, len(assets))
+	for _, a := range assets {
+		k := strings.TrimSpace(a.LocalKey)
+		if k == "" {
+			continue
+		}
+		if _, ok := seen[k]; ok {
+			continue
+		}
+		seen[k] = struct{}{}
+		keys = append(keys, k)
+	}
+	if len(keys) == 0 {
+		return
+	}
+
+	var referenced map[string]struct{}
+	if s.repo != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		refs, err := s.repo.ListReferencedLocalKeys(ctx, keys)
+		if err != nil {
+			logger.LegacyPrintf("service.admin_image_studio", "skip asset cleanup due to reference lookup error: %v", err)
+			return
+		}
+		referenced = refs
+	}
+
+	for _, k := range keys {
+		if _, stillUsed := referenced[k]; stillUsed {
+			continue
+		}
+		if fullPath, err := s.resolveSafeLocalPath(k); err == nil {
 			_ = os.Remove(fullPath)
 		}
 	}
@@ -687,7 +785,7 @@ func (s *AdminImageStudioService) DeleteSession(ctx context.Context, sessionID i
 	if err != nil {
 		return err
 	}
-	s.cleanupLocalFiles(assets)
+	s.cleanupUnreferencedLocalFiles(assets)
 	return nil
 }
 
@@ -751,7 +849,133 @@ func (s *AdminImageStudioService) DeleteTurn(ctx context.Context, turnID int64) 
 	if err != nil {
 		return err
 	}
-	s.cleanupLocalFiles(assets)
+	s.cleanupUnreferencedLocalFiles(assets)
+	return nil
+}
+
+func (s *AdminImageStudioService) ListPresets(ctx context.Context) ([]*ImageStudioPreset, error) {
+	presets, err := s.repo.ListPresets(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, p := range presets {
+		s.decoratePreset(p)
+	}
+	return presets, nil
+}
+
+func (s *AdminImageStudioService) CreatePreset(ctx context.Context, userID int64, in ImageStudioCreatePresetInput) (*ImageStudioPreset, error) {
+	name := truncateStudioRunes(strings.TrimSpace(in.Name), 80)
+	localKey := strings.TrimSpace(in.LocalKey)
+	dataURL := strings.TrimSpace(in.DataURL)
+
+	if localKey != "" {
+		data, mimeType, err := s.readAssetBytes(ImageStudioAsset{LocalKey: localKey})
+		if err != nil {
+			return nil, infraerrors.BadRequest("INVALID_PRESET_ASSET", fmt.Sprintf("failed to load image asset: %v", err))
+		}
+		if existing, err := s.repo.FindPresetByLocalKey(ctx, localKey); err == nil && existing != nil {
+			if name != "" && name != existing.Name {
+				if updated, updErr := s.repo.UpdatePresetName(ctx, existing.ID, name); updErr == nil && updated != nil {
+					return s.decoratePreset(updated), nil
+				}
+			}
+			return s.decoratePreset(existing), nil
+		}
+		sum := studioSHA256Hex(data)
+		if existing, err := s.repo.FindPresetBySHA256(ctx, sum); err == nil && existing != nil && s.localFileExists(existing.LocalKey) {
+			if name != "" && name != existing.Name {
+				if updated, updErr := s.repo.UpdatePresetName(ctx, existing.ID, name); updErr == nil && updated != nil {
+					return s.decoratePreset(updated), nil
+				}
+			}
+			return s.decoratePreset(existing), nil
+		}
+		if name == "" {
+			base := strings.TrimSuffix(filepath.Base(localKey), filepath.Ext(localKey))
+			name = truncateStudioRunes(base, 80)
+			if name == "" {
+				name = "预设参考图"
+			}
+		}
+		created, err := s.repo.CreatePreset(ctx, &ImageStudioPreset{
+			UserID:    userID,
+			Name:      name,
+			AssetID:   uuid.NewString(),
+			MimeType:  mimeType,
+			SizeBytes: int64(len(data)),
+			LocalKey:  localKey,
+			SHA256:    sum,
+		})
+		if err != nil {
+			return nil, err
+		}
+		return s.decoratePreset(created), nil
+	}
+
+	if dataURL == "" {
+		return nil, infraerrors.BadRequest("PRESET_IMAGE_REQUIRED", "data_url or local_key is required")
+	}
+	data, mimeType, err := decodeStudioDataURL(dataURL)
+	if err != nil {
+		return nil, infraerrors.BadRequest("INVALID_PRESET_UPLOAD", err.Error())
+	}
+	if len(data) > imageStudioMaxRefBytes {
+		return nil, infraerrors.BadRequest("REFERENCE_TOO_LARGE", "reference image exceeds 20MB limit")
+	}
+	sum := studioSHA256Hex(data)
+	if existing, err := s.repo.FindPresetBySHA256(ctx, sum); err == nil && existing != nil && s.localFileExists(existing.LocalKey) {
+		if name != "" && name != existing.Name {
+			if updated, updErr := s.repo.UpdatePresetName(ctx, existing.ID, name); updErr == nil && updated != nil {
+				return s.decoratePreset(updated), nil
+			}
+		}
+		return s.decoratePreset(existing), nil
+	}
+	if name == "" {
+		name = "预设参考图"
+	}
+	saved, err := s.saveAsset(ctx, mimeType, name, "", data)
+	if err != nil {
+		return nil, err
+	}
+	created, err := s.repo.CreatePreset(ctx, &ImageStudioPreset{
+		UserID:    userID,
+		Name:      name,
+		AssetID:   saved.AssetID,
+		MimeType:  saved.MimeType,
+		SizeBytes: saved.SizeBytes,
+		LocalKey:  saved.LocalKey,
+		RemoteURL: saved.RemoteURL,
+		SHA256:    sum,
+	})
+	if err != nil {
+		s.cleanupLocalFiles([]ImageStudioAsset{saved})
+		return nil, err
+	}
+	return s.decoratePreset(created), nil
+}
+
+func (s *AdminImageStudioService) UpdatePreset(ctx context.Context, id int64, name string) (*ImageStudioPreset, error) {
+	clean := truncateStudioRunes(strings.TrimSpace(name), 80)
+	if clean == "" {
+		return nil, infraerrors.BadRequest("PRESET_NAME_REQUIRED", "preset name is required")
+	}
+	updated, err := s.repo.UpdatePresetName(ctx, id, clean)
+	if err != nil {
+		return nil, err
+	}
+	return s.decoratePreset(updated), nil
+}
+
+func (s *AdminImageStudioService) DeletePreset(ctx context.Context, id int64) error {
+	deleted, err := s.repo.DeletePreset(ctx, id)
+	if err != nil {
+		return err
+	}
+	if deleted != nil && deleted.LocalKey != "" {
+		s.cleanupUnreferencedLocalFiles([]ImageStudioAsset{{LocalKey: deleted.LocalKey}})
+	}
 	return nil
 }
 
@@ -829,6 +1053,7 @@ func (s *AdminImageStudioService) Generate(ctx context.Context, userID int64, in
 	routeMode := normalizeStudioRouteMode(in.RouteMode)
 	aspectRatio := normalizeStudioAspectRatio(in.AspectRatio)
 	imageSize := normalizeStudioImageSize(in.ImageSize)
+	inputFidelity := normalizeStudioInputFidelity(in.InputFidelity)
 	count := clampStudioCount(in.Count)
 
 	var selectedGroup *Group
@@ -925,7 +1150,7 @@ func (s *AdminImageStudioService) Generate(ctx context.Context, userID int64, in
 			}
 		}
 		if len(history) > 4 {
-			history = history[len(history)-4:]
+			history = append([]studioTurnText{history[0]}, history[len(history)-3:]...)
 		}
 	}
 
@@ -967,7 +1192,7 @@ func (s *AdminImageStudioService) Generate(ctx context.Context, userID int64, in
 	taskCtx, cancel := context.WithTimeout(context.Background(), imageStudioTaskTimeout)
 	s.registerActiveTask(savedTurn.ID, sess.ID, cancel)
 	turnSnapshot := *savedTurn
-	go s.runTurnAsync(taskCtx, cancel, userID, turnSnapshot, selectedGroup, directAccount, candidates, refs, history, time.Now())
+	go s.runTurnAsync(taskCtx, cancel, userID, turnSnapshot, selectedGroup, directAccount, candidates, inputFidelity, refs, history, time.Now())
 
 	refreshedSess, _ := s.repo.GetSession(ctx, sess.ID)
 	if refreshedSess == nil {
@@ -987,6 +1212,7 @@ func (s *AdminImageStudioService) runTurnAsync(
 	selectedGroup *Group,
 	directAccount *Account,
 	candidates []Account,
+	inputFidelity string,
 	refs []studioBinaryRef,
 	history []studioTurnText,
 	started time.Time,
@@ -1018,7 +1244,7 @@ func (s *AdminImageStudioService) runTurnAsync(
 
 	if turn.RouteMode == imageStudioRouteAccount {
 		usedAccount = directAccount
-		runRes, execErr = runBatch(taskCtx, nil, directAccount, turn.Model, turn.Prompt, turn.AspectRatio, turn.ImageSize, turn.RequestedCount, refs, history)
+		runRes, execErr = runBatch(taskCtx, nil, directAccount, turn.Model, turn.Prompt, turn.AspectRatio, turn.ImageSize, inputFidelity, turn.RequestedCount, refs, history)
 	} else {
 		maxTries := min(len(candidates), imageStudioMaxFailovers)
 		for i := 0; i < maxTries; i++ {
@@ -1028,7 +1254,7 @@ func (s *AdminImageStudioService) runTurnAsync(
 			}
 			candidate := candidates[i]
 			usedAccount = &candidate
-			runRes, execErr = runBatch(taskCtx, selectedGroup, &candidate, turn.Model, turn.Prompt, turn.AspectRatio, turn.ImageSize, turn.RequestedCount, refs, history)
+			runRes, execErr = runBatch(taskCtx, selectedGroup, &candidate, turn.Model, turn.Prompt, turn.AspectRatio, turn.ImageSize, inputFidelity, turn.RequestedCount, refs, history)
 			if execErr == nil && runRes != nil && len(runRes.Outputs) > 0 {
 				break
 			}
@@ -1129,17 +1355,32 @@ func (s *AdminImageStudioService) prepareReferenceImages(
 			continue
 		}
 		asset := ImageStudioAsset{LocalKey: key, Label: "历史参考图"}
+		matched := false
 		for _, pt := range priorTurns {
 			for _, a := range pt.OutputAssets {
 				if a.LocalKey == key {
 					asset = a
+					matched = true
 					break
 				}
 			}
 			for _, a := range pt.ReferenceAssets {
 				if a.LocalKey == key {
 					asset = a
+					matched = true
 					break
+				}
+			}
+		}
+		if !matched && s.repo != nil {
+			if preset, err := s.repo.FindPresetByLocalKey(ctx, key); err == nil && preset != nil {
+				asset = ImageStudioAsset{
+					AssetID:   preset.AssetID,
+					MimeType:  preset.MimeType,
+					Label:     preset.Name,
+					SizeBytes: preset.SizeBytes,
+					LocalKey:  preset.LocalKey,
+					RemoteURL: preset.RemoteURL,
 				}
 			}
 		}
@@ -1165,6 +1406,21 @@ func (s *AdminImageStudioService) prepareReferenceImages(
 		label := strings.TrimSpace(up.Label)
 		if label == "" {
 			label = fmt.Sprintf("参考图 %d", idx+1)
+		}
+		if s.repo != nil {
+			if preset, findErr := s.repo.FindPresetBySHA256(ctx, studioSHA256Hex(data)); findErr == nil && preset != nil && s.localFileExists(preset.LocalKey) {
+				reused := ImageStudioAsset{
+					AssetID:   preset.AssetID,
+					MimeType:  preset.MimeType,
+					Label:     label,
+					SizeBytes: preset.SizeBytes,
+					LocalKey:  preset.LocalKey,
+					RemoteURL: preset.RemoteURL,
+				}
+				reused.URL = s.assetPublicURL(reused)
+				refs = append(refs, studioBinaryRef{Asset: reused, MimeType: reused.MimeType, Data: data})
+				continue
+			}
 		}
 		saved, err := s.saveAsset(ctx, mimeType, label, "", data)
 		if err != nil {
@@ -1201,28 +1457,15 @@ func (s *AdminImageStudioService) selectGroupCandidates(ctx context.Context, gro
 		return nil, err
 	}
 	filtered := make([]Account, 0, len(accounts))
+	groupID := group.ID
 	for _, acc := range accounts {
 		if !acc.IsSchedulable() || !studioPlatformSupportsImages(acc.Platform) {
 			continue
 		}
-		if !studioAccountAllowsModelInGroup(&acc, group.ID, model) {
+		if !acc.IsModelSupportedInGroup(&groupID, model) {
 			continue
 		}
 		filtered = append(filtered, acc)
-	}
-	if len(filtered) == 0 {
-		allActive, listErr := s.accountRepo.ListActive(ctx)
-		if listErr == nil {
-			for _, acc := range allActive {
-				if !studioAccountBelongsToGroup(&acc, group.ID) || !studioPlatformSupportsImages(acc.Platform) {
-					continue
-				}
-				if !studioAccountAllowsModelInGroup(&acc, group.ID, model) {
-					continue
-				}
-				filtered = append(filtered, acc)
-			}
-		}
 	}
 	if len(filtered) == 0 {
 		return nil, infraerrors.ServiceUnavailable("NO_ELIGIBLE_IMAGE_ACCOUNT", "该分组暂无支持当前生图模型的可用账号")
@@ -1249,7 +1492,7 @@ func (s *AdminImageStudioService) executeAccountBatch(
 	ctx context.Context,
 	group *Group,
 	account *Account,
-	model, prompt, aspectRatio, imageSize string,
+	model, prompt, aspectRatio, imageSize, inputFidelity string,
 	count int,
 	refs []studioBinaryRef,
 	history []studioTurnText,
@@ -1273,9 +1516,9 @@ func (s *AdminImageStudioService) executeAccountBatch(
 	case PlatformGrok:
 		return s.generateViaGrok(ctx, account, model, prompt, aspectRatio, count, refs, history)
 	case PlatformOpenAI:
-		return s.generateViaOpenAI(ctx, account, model, prompt, aspectRatio, imageSize, count, refs, history)
+		return s.generateViaOpenAI(ctx, account, model, prompt, aspectRatio, imageSize, inputFidelity, count, refs, history)
 	case PlatformGateway:
-		return s.generateViaSharedGateway(ctx, group, account, model, prompt, aspectRatio, imageSize, count, refs, history)
+		return s.generateViaSharedGateway(ctx, group, account, model, prompt, aspectRatio, imageSize, inputFidelity, count, refs, history)
 	default:
 		return nil, fmt.Errorf("platform %s does not support image generation", account.Platform)
 	}
@@ -1561,22 +1804,32 @@ func parseStudioGeminiResponse(respBody []byte, mappedModel string) (*studioAcco
 func (s *AdminImageStudioService) generateViaOpenAI(
 	ctx context.Context,
 	account *Account,
-	modelID, prompt, aspectRatio, imageSize string,
+	modelID, prompt, aspectRatio, imageSize, inputFidelity string,
 	count int,
 	refs []studioBinaryRef,
 	history []studioTurnText,
 ) (*studioAccountRunResult, error) {
 	effectivePrompt := composeStudioPromptWithHistory(prompt, refs, history)
+	var (
+		res *studioAccountRunResult
+		err error
+	)
 	if account.Type == AccountTypeOAuth || account.Type == AccountTypeSetupToken {
-		return s.generateViaOpenAIOAuth(ctx, account, modelID, effectivePrompt, aspectRatio, imageSize, count, refs)
+		res, err = s.generateViaOpenAIOAuth(ctx, account, modelID, effectivePrompt, aspectRatio, imageSize, inputFidelity, count, refs)
+	} else {
+		res, err = s.generateViaOpenAIAPIKey(ctx, account, modelID, effectivePrompt, aspectRatio, imageSize, inputFidelity, count, refs)
 	}
-	return s.generateViaOpenAIAPIKey(ctx, account, modelID, effectivePrompt, aspectRatio, imageSize, count, refs)
+	if err != nil {
+		return nil, err
+	}
+	stripEchoedStudioResponseText(res, prompt, effectivePrompt)
+	return res, nil
 }
 
 func (s *AdminImageStudioService) generateViaOpenAIOAuth(
 	ctx context.Context,
 	account *Account,
-	modelID, prompt, aspectRatio, imageSize string,
+	modelID, prompt, aspectRatio, imageSize, inputFidelity string,
 	count int,
 	refs []studioBinaryRef,
 ) (*studioAccountRunResult, error) {
@@ -1595,7 +1848,7 @@ func (s *AdminImageStudioService) generateViaOpenAIOAuth(
 		var contentType string
 		if len(refs) > 0 {
 			var err error
-			bodyBytes, contentType, err = buildStudioOpenAIMultipartBody(modelID, prompt, 1, size, quality, refs)
+			bodyBytes, contentType, err = buildStudioOpenAIMultipartBody(modelID, prompt, 1, size, quality, inputFidelity, refs)
 			if err != nil {
 				return nil, err
 			}
@@ -1642,7 +1895,7 @@ func (s *AdminImageStudioService) generateViaOpenAIOAuth(
 func (s *AdminImageStudioService) generateViaOpenAIAPIKey(
 	ctx context.Context,
 	account *Account,
-	modelID, prompt, aspectRatio, imageSize string,
+	modelID, prompt, aspectRatio, imageSize, inputFidelity string,
 	count int,
 	refs []studioBinaryRef,
 ) (*studioAccountRunResult, error) {
@@ -1681,59 +1934,74 @@ func (s *AdminImageStudioService) generateViaOpenAIAPIKey(
 	apiURL := buildOpenAIImagesURL(normalizedBaseURL, endpoint)
 	size := studioOpenAISizeFromRatio(aspectRatio)
 	quality := studioOpenAIQualityFromSize(imageSize)
-
-	var bodyBytes []byte
-	var contentType string
-	if len(refs) > 0 {
-		bodyBytes, contentType, err = buildStudioOpenAIMultipartBody(upstreamModel, prompt, count, size, quality, refs)
-		if err != nil {
-			return nil, err
-		}
-	} else {
-		payload := map[string]any{
-			"model":  upstreamModel,
-			"prompt": prompt,
-			"n":      count,
-		}
-		if size != "" && size != "auto" {
-			payload["size"] = size
-		}
-		if quality != "" && quality != "auto" && IsGPTImageGenerationModel(upstreamModel) {
-			payload["quality"] = quality
-		}
-		if !IsGPTImageGenerationModel(upstreamModel) {
-			payload["response_format"] = "b64_json"
-		}
-		bodyBytes, _ = json.Marshal(payload)
-		contentType = "application/json"
-	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, apiURL, bytes.NewReader(bodyBytes))
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(WithHTTPUpstreamProfile(req.Context(), HTTPUpstreamProfileOpenAI))
-	req.Header.Set("Content-Type", contentType)
-	req.Header.Set("Authorization", "Bearer "+authToken)
-	applyOpenAIAPIKeyIdentityHeaders(req.Header, account, account.GetOpenAIUserAgent())
-	account.ApplyHeaderOverridesWithContext(req.Context(), req.Header)
-
 	proxyURL := ""
 	if account.ProxyID != nil && account.Proxy != nil {
 		proxyURL = account.Proxy.URL()
 	}
-	resp, err := s.accountTestSvc.httpUpstream.DoWithTLS(req, proxyURL, account.ID, account.Concurrency, s.accountTestSvc.tlsFPProfileService.ResolveTLSProfile(account))
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = resp.Body.Close() }()
 
-	respBody, err := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
+	sendRequest := func(fidelity string) (int, []byte, error) {
+		var bodyBytes []byte
+		var contentType string
+		if len(refs) > 0 {
+			bodyBytes, contentType, err = buildStudioOpenAIMultipartBody(upstreamModel, prompt, count, size, quality, fidelity, refs)
+			if err != nil {
+				return 0, nil, err
+			}
+		} else {
+			payload := map[string]any{
+				"model":  upstreamModel,
+				"prompt": prompt,
+				"n":      count,
+			}
+			if size != "" && size != "auto" {
+				payload["size"] = size
+			}
+			if quality != "" && quality != "auto" && IsGPTImageGenerationModel(upstreamModel) {
+				payload["quality"] = quality
+			}
+			if !IsGPTImageGenerationModel(upstreamModel) {
+				payload["response_format"] = "b64_json"
+			}
+			bodyBytes, _ = json.Marshal(payload)
+			contentType = "application/json"
+		}
+
+		req, reqErr := http.NewRequestWithContext(ctx, http.MethodPost, apiURL, bytes.NewReader(bodyBytes))
+		if reqErr != nil {
+			return 0, nil, reqErr
+		}
+		req = req.WithContext(WithHTTPUpstreamProfile(req.Context(), HTTPUpstreamProfileOpenAI))
+		req.Header.Set("Content-Type", contentType)
+		req.Header.Set("Authorization", "Bearer "+authToken)
+		applyOpenAIAPIKeyIdentityHeaders(req.Header, account, account.GetOpenAIUserAgent())
+		account.ApplyHeaderOverridesWithContext(req.Context(), req.Header)
+
+		resp, doErr := s.accountTestSvc.httpUpstream.DoWithTLS(req, proxyURL, account.ID, account.Concurrency, s.accountTestSvc.tlsFPProfileService.ResolveTLSProfile(account))
+		if doErr != nil {
+			return 0, nil, doErr
+		}
+		defer func() { _ = resp.Body.Close() }()
+
+		respBody, readErr := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
+		if readErr != nil {
+			return 0, nil, readErr
+		}
+		return resp.StatusCode, respBody, nil
+	}
+
+	statusCode, respBody, err := sendRequest(inputFidelity)
 	if err != nil {
 		return nil, err
 	}
-	if resp.StatusCode >= 400 {
-		return nil, fmt.Errorf("upstream returned %d: %s", resp.StatusCode, truncateStudioRunes(string(respBody), 300))
+	if len(refs) > 0 && inputFidelity != "" && (statusCode == http.StatusBadRequest || statusCode == http.StatusUnprocessableEntity) &&
+		strings.Contains(strings.ToLower(string(respBody)), "input_fidelity") {
+		statusCode, respBody, err = sendRequest("")
+		if err != nil {
+			return nil, err
+		}
+	}
+	if statusCode >= 400 {
+		return nil, fmt.Errorf("upstream returned %d: %s", statusCode, truncateStudioRunes(string(respBody), 300))
 	}
 	return parseStudioOpenAIImagesResponse(ctx, respBody, upstreamModel)
 }
@@ -1808,14 +2076,19 @@ func (s *AdminImageStudioService) generateViaGrok(
 	if resp.StatusCode >= 400 {
 		return nil, fmt.Errorf("grok upstream returned %d: %s", resp.StatusCode, truncateStudioRunes(string(respBody), 300))
 	}
-	return parseStudioOpenAIImagesResponse(ctx, respBody, effectiveModel)
+	res, err := parseStudioOpenAIImagesResponse(ctx, respBody, effectiveModel)
+	if err != nil {
+		return nil, err
+	}
+	stripEchoedStudioResponseText(res, prompt, effectivePrompt)
+	return res, nil
 }
 
 func (s *AdminImageStudioService) generateViaSharedGateway(
 	ctx context.Context,
 	group *Group,
 	account *Account,
-	modelID, prompt, aspectRatio, imageSize string,
+	modelID, prompt, aspectRatio, imageSize, inputFidelity string,
 	count int,
 	refs []studioBinaryRef,
 	history []studioTurnText,
@@ -1837,14 +2110,25 @@ func (s *AdminImageStudioService) generateViaSharedGateway(
 			})
 		}
 	}
-	if view, err := gatewayDiagnosticAccountFromSnapshot(ctx, account, account, group, domain.PlatformGatewayOpenAI, modelID); err == nil && view != nil {
+	effectivePrompt := composeStudioPromptWithHistory(prompt, refs, history)
+	var (
+		res *studioAccountRunResult
+		err error
+	)
+	if view, viewErr := gatewayDiagnosticAccountFromSnapshot(ctx, account, account, group, domain.PlatformGatewayOpenAI, modelID); viewErr == nil && view != nil {
 		view.Type = AccountTypeAPIKey
-		return s.generateViaOpenAIAPIKey(ctx, view, wireModel, composeStudioPromptWithHistory(prompt, refs, history), aspectRatio, imageSize, count, refs)
+		res, err = s.generateViaOpenAIAPIKey(ctx, view, wireModel, effectivePrompt, aspectRatio, imageSize, inputFidelity, count, refs)
+	} else {
+		res, err = s.generateViaOpenAIAPIKey(ctx, &clone, wireModel, effectivePrompt, aspectRatio, imageSize, inputFidelity, count, refs)
 	}
-	return s.generateViaOpenAIAPIKey(ctx, &clone, wireModel, composeStudioPromptWithHistory(prompt, refs, history), aspectRatio, imageSize, count, refs)
+	if err != nil {
+		return nil, err
+	}
+	stripEchoedStudioResponseText(res, prompt, effectivePrompt)
+	return res, nil
 }
 
-func buildStudioOpenAIMultipartBody(model, prompt string, count int, size, quality string, refs []studioBinaryRef) ([]byte, string, error) {
+func buildStudioOpenAIMultipartBody(model, prompt string, count int, size, quality, inputFidelity string, refs []studioBinaryRef) ([]byte, string, error) {
 	var buf bytes.Buffer
 	mw := multipart.NewWriter(&buf)
 	_ = mw.WriteField("model", model)
@@ -1857,6 +2141,9 @@ func buildStudioOpenAIMultipartBody(model, prompt string, count int, size, quali
 	}
 	if quality != "" && quality != "auto" && IsGPTImageGenerationModel(model) {
 		_ = mw.WriteField("quality", quality)
+	}
+	if inputFidelity != "" && IsGPTImageGenerationModel(model) {
+		_ = mw.WriteField("input_fidelity", inputFidelity)
 	}
 	fieldName := "image"
 	if len(refs) > 1 {
@@ -2081,27 +2368,6 @@ func studioGroupSupportsImages(group *Group, bound []Account) bool {
 	return true
 }
 
-func studioAccountBelongsToGroup(acc *Account, groupID int64) bool {
-	if slices.Contains(acc.GroupIDs, groupID) {
-		return true
-	}
-	for _, ag := range acc.AccountGroups {
-		if ag.GroupID == groupID {
-			return true
-		}
-	}
-	return false
-}
-
-func studioAccountAllowsModelInGroup(acc *Account, groupID int64, model string) bool {
-	for _, ag := range acc.AccountGroups {
-		if ag.GroupID == groupID && len(ag.AllowedModels) > 0 {
-			return slices.Contains(ag.AllowedModels, model)
-		}
-	}
-	return true
-}
-
 func defaultStudioModelsForPlatform(platform string) []string {
 	switch strings.ToLower(strings.TrimSpace(platform)) {
 	case PlatformAntigravity, PlatformGemini:
@@ -2200,11 +2466,67 @@ func candidateImageModelsForGroup(group *Group, bound []Account) []string {
 }
 
 func composeStudioPromptWithHistory(prompt string, refs []studioBinaryRef, history []studioTurnText) string {
-	if len(history) == 0 || len(refs) > 0 {
+	if len(history) == 0 {
 		return prompt
 	}
-	last := history[len(history)-1]
-	return fmt.Sprintf("Previous image context: %s\nCurrent request: %s", last.UserPrompt, prompt)
+	if len(refs) == 0 {
+		last := strings.TrimSpace(history[len(history)-1].UserPrompt)
+		if last == "" {
+			return prompt
+		}
+		return fmt.Sprintf("Previous image context: %s\nCurrent request: %s", truncateStudioRunes(last, 600), prompt)
+	}
+	var contextLines []string
+	first := strings.TrimSpace(history[0].UserPrompt)
+	if first != "" {
+		contextLines = append(contextLines, truncateStudioRunes(first, 400))
+	}
+	if len(history) > 1 {
+		last := strings.TrimSpace(history[len(history)-1].UserPrompt)
+		if last != "" && last != first {
+			contextLines = append(contextLines, truncateStudioRunes(last, 400))
+		}
+	}
+	if len(contextLines) == 0 {
+		return prompt
+	}
+	var b strings.Builder
+	b.WriteString("Keep the subject identity, clothing, accessories, and design details from the reference image and earlier turn context intact unless explicitly asked to remove or replace them (adapt how outerwear is worn if needed to reveal requested details rather than removing it).\n")
+	b.WriteString("Earlier turn context:\n")
+	for _, line := range contextLines {
+		b.WriteString("- ")
+		b.WriteString(line)
+		b.WriteByte('\n')
+	}
+	b.WriteString("Current edit request:\n")
+	b.WriteString(prompt)
+	return b.String()
+}
+
+func stripEchoedStudioResponseText(res *studioAccountRunResult, sentPrompts ...string) {
+	if res == nil {
+		return
+	}
+	isEcho := func(text string) bool {
+		trimmed := strings.TrimSpace(text)
+		if trimmed == "" {
+			return false
+		}
+		for _, p := range sentPrompts {
+			if trimmed == strings.TrimSpace(p) {
+				return true
+			}
+		}
+		return false
+	}
+	if isEcho(res.ResponseText) {
+		res.ResponseText = ""
+	}
+	for i := range res.Outputs {
+		if isEcho(res.Outputs[i].RevisedPrompt) {
+			res.Outputs[i].RevisedPrompt = ""
+		}
+	}
 }
 
 func decodeStudioDataURL(input string) ([]byte, string, error) {
@@ -2295,6 +2617,15 @@ func normalizeStudioImageSize(size string) string {
 		return strings.ToLower(s)
 	}
 	return "1K"
+}
+
+func normalizeStudioInputFidelity(v string) string {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "low", "high":
+		return strings.ToLower(strings.TrimSpace(v))
+	default:
+		return ""
+	}
 }
 
 func normalizeStudioGeminiSizeTier(size string) string {

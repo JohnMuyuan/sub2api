@@ -41,6 +41,8 @@ export default {
     generatingStatus: '正在调用 {model} 生成图片并写入服务端存储...',
     backgroundHint: '任务已在服务端后台运行，切换页面或刷新不会中断',
     useAsRef: '设为参考图',
+    copyPrompt: '复制提示词',
+    upstreamModelTitle: '上游实际映射模型：{model}',
     continueEdit: '继续改图',
     viewLarge: '查看大图',
     download: '下载原图',
@@ -55,6 +57,8 @@ export default {
       customModelPlaceholder: '可选：手填自定义模型名（优先使用）',
       aspectRatio: '画幅比例',
       quality: '清晰度 / 质量',
+      inputFidelity: '参考图保真',
+      inputFidelityHint: '编辑参考图时选「高」可更严格保留原图服装、徽章与角色细节',
       count: '单次张数',
       countOption: '{n} 张',
       persistenceTitle: '记录与存储说明',
@@ -68,6 +72,11 @@ export default {
       high: '高质量',
       medium: '标准'
     },
+    fidelityOptions: {
+      auto: '自动',
+      low: '低',
+      high: '高'
+    },
     lightbox: {
       title: '图片详情',
       close: '关闭',
@@ -79,6 +88,25 @@ export default {
       revisedPrompt: '模型补充说明',
       editFromThis: '基于此图继续修改'
     },
+    presets: {
+      title: '预设参考图',
+      manage: '管理',
+      openPicker: '预设参考图',
+      uploadBtn: '上传预设图',
+      uploadingBtn: '上传中...',
+      namePlaceholder: '可选：预设名称（留空则使用文件名）',
+      emptyHint: '上传常用参考图，后续直接点选复用，不重复占用硬盘。',
+      dropHint: '点击上传或拖拽图片到此处添加到预设库',
+      selected: '已选用',
+      select: '选用',
+      saveAsPreset: '存为预设',
+      rename: '重命名',
+      saveName: '保存',
+      delete: '删除预设',
+      confirmDelete: '确定删除预设参考图“{name}”吗？已生成的历史记录不受影响。',
+      close: '关闭',
+      countBadge: '{count} 张'
+    },
     messages: {
       promptRequired: '请输入生图或改图描述',
       modelRequired: '请选择或输入生图模型',
@@ -87,7 +115,10 @@ export default {
       sessionDeleted: '会话已删除',
       turnDeleted: '记录已删除',
       cancelled: '已取消生成',
-      generated: '图片生成完成'
+      generated: '图片生成完成',
+      presetSaved: '已保存到预设参考图',
+      presetRenamed: '预设名称已更新',
+      presetDeleted: '预设已删除'
     }
   }
 }

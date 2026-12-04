@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/lib/pq"
 )
 
 type adminImageStudioRepository struct {
@@ -478,6 +479,176 @@ func (r *adminImageStudioRepository) ListGalleryTurns(ctx context.Context, searc
 		items = append(items, &row)
 	}
 	return items, total, rows.Err()
+}
+
+func (r *adminImageStudioRepository) ListPresets(ctx context.Context) ([]*service.ImageStudioPreset, error) {
+	const query = `
+		SELECT id, user_id, name, asset_id, mime_type, size_bytes, local_key, remote_url, sha256, created_at, updated_at
+		FROM admin_image_studio_presets
+		ORDER BY updated_at DESC, id DESC
+	`
+	rows, err := r.db.QueryContext(ctx, query)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	items := make([]*service.ImageStudioPreset, 0)
+	for rows.Next() {
+		item, scanErr := scanStudioPreset(rows)
+		if scanErr != nil {
+			return nil, scanErr
+		}
+		items = append(items, item)
+	}
+	return items, rows.Err()
+}
+
+func (r *adminImageStudioRepository) CreatePreset(ctx context.Context, preset *service.ImageStudioPreset) (*service.ImageStudioPreset, error) {
+	const query = `
+		INSERT INTO admin_image_studio_presets
+			(user_id, name, asset_id, mime_type, size_bytes, local_key, remote_url, sha256)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+		RETURNING id, created_at, updated_at
+	`
+	out := *preset
+	err := r.db.QueryRowContext(
+		ctx,
+		query,
+		out.UserID,
+		out.Name,
+		out.AssetID,
+		out.MimeType,
+		out.SizeBytes,
+		out.LocalKey,
+		out.RemoteURL,
+		out.SHA256,
+	).Scan(&out.ID, &out.CreatedAt, &out.UpdatedAt)
+	if err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (r *adminImageStudioRepository) UpdatePresetName(ctx context.Context, id int64, name string) (*service.ImageStudioPreset, error) {
+	const query = `
+		UPDATE admin_image_studio_presets
+		SET name = $2, updated_at = NOW()
+		WHERE id = $1
+		RETURNING id, user_id, name, asset_id, mime_type, size_bytes, local_key, remote_url, sha256, created_at, updated_at
+	`
+	item, err := scanStudioPreset(r.db.QueryRowContext(ctx, query, id, name))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, service.ErrImageStudioPresetNotFound
+	}
+	return item, err
+}
+
+func (r *adminImageStudioRepository) DeletePreset(ctx context.Context, id int64) (*service.ImageStudioPreset, error) {
+	const query = `
+		DELETE FROM admin_image_studio_presets
+		WHERE id = $1
+		RETURNING id, user_id, name, asset_id, mime_type, size_bytes, local_key, remote_url, sha256, created_at, updated_at
+	`
+	item, err := scanStudioPreset(r.db.QueryRowContext(ctx, query, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, service.ErrImageStudioPresetNotFound
+	}
+	return item, err
+}
+
+func (r *adminImageStudioRepository) FindPresetByLocalKey(ctx context.Context, localKey string) (*service.ImageStudioPreset, error) {
+	const query = `
+		SELECT id, user_id, name, asset_id, mime_type, size_bytes, local_key, remote_url, sha256, created_at, updated_at
+		FROM admin_image_studio_presets
+		WHERE local_key = $1
+		ORDER BY id DESC
+		LIMIT 1
+	`
+	item, err := scanStudioPreset(r.db.QueryRowContext(ctx, query, localKey))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	return item, err
+}
+
+func (r *adminImageStudioRepository) FindPresetBySHA256(ctx context.Context, sum string) (*service.ImageStudioPreset, error) {
+	if strings.TrimSpace(sum) == "" {
+		return nil, nil
+	}
+	const query = `
+		SELECT id, user_id, name, asset_id, mime_type, size_bytes, local_key, remote_url, sha256, created_at, updated_at
+		FROM admin_image_studio_presets
+		WHERE sha256 = $1
+		ORDER BY id DESC
+		LIMIT 1
+	`
+	item, err := scanStudioPreset(r.db.QueryRowContext(ctx, query, sum))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	return item, err
+}
+
+func (r *adminImageStudioRepository) ListReferencedLocalKeys(ctx context.Context, keys []string) (map[string]struct{}, error) {
+	result := make(map[string]struct{})
+	if len(keys) == 0 {
+		return result, nil
+	}
+	const query = `
+		SELECT DISTINCT key FROM (
+			SELECT local_key AS key
+			FROM admin_image_studio_presets
+			WHERE local_key = ANY($1)
+			UNION
+			SELECT elem->>'local_key' AS key
+			FROM admin_image_studio_turns t
+			CROSS JOIN LATERAL jsonb_array_elements(t.reference_assets) AS elem
+			WHERE elem->>'local_key' = ANY($1)
+			UNION
+			SELECT elem->>'local_key' AS key
+			FROM admin_image_studio_turns t
+			CROSS JOIN LATERAL jsonb_array_elements(t.output_assets) AS elem
+			WHERE elem->>'local_key' = ANY($1)
+		) refs
+	`
+	rows, err := r.db.QueryContext(ctx, query, pq.Array(keys))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	for rows.Next() {
+		var key string
+		if err := rows.Scan(&key); err != nil {
+			return nil, err
+		}
+		if key != "" {
+			result[key] = struct{}{}
+		}
+	}
+	return result, rows.Err()
+}
+
+func scanStudioPreset(scanner studioRowScanner) (*service.ImageStudioPreset, error) {
+	var p service.ImageStudioPreset
+	err := scanner.Scan(
+		&p.ID,
+		&p.UserID,
+		&p.Name,
+		&p.AssetID,
+		&p.MimeType,
+		&p.SizeBytes,
+		&p.LocalKey,
+		&p.RemoteURL,
+		&p.SHA256,
+		&p.CreatedAt,
+		&p.UpdatedAt,
+	)
+	if err != nil {
+		return nil, err
+	}
+	return &p, nil
 }
 
 type studioRowScanner interface {

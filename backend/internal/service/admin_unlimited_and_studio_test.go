@@ -1,8 +1,13 @@
 package service
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
+	"mime"
+	"mime/multipart"
 	"net/url"
+	"os"
 	"strconv"
 	"sync"
 	"testing"
@@ -93,8 +98,10 @@ type stubStudioRepo struct {
 	mu           sync.Mutex
 	nextSessID   int64
 	nextTurnID   int64
+	nextPresetID int64
 	sessions     map[int64]*ImageStudioSession
 	turns        map[int64]*ImageStudioTurn
+	presets      map[int64]*ImageStudioPreset
 	failCalls    int
 }
 
@@ -102,6 +109,7 @@ func newStubStudioRepo() *stubStudioRepo {
 	return &stubStudioRepo{
 		sessions: make(map[int64]*ImageStudioSession),
 		turns:    make(map[int64]*ImageStudioTurn),
+		presets:  make(map[int64]*ImageStudioPreset),
 	}
 }
 
@@ -236,8 +244,15 @@ func (r *stubStudioRepo) ListTurnsBySession(_ context.Context, sessionID int64) 
 func (r *stubStudioRepo) DeleteTurn(_ context.Context, turnID int64) ([]ImageStudioAsset, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	t, ok := r.turns[turnID]
+	if !ok {
+		return nil, ErrImageStudioTurnNotFound
+	}
 	delete(r.turns, turnID)
-	return nil, nil
+	assets := make([]ImageStudioAsset, 0, len(t.ReferenceAssets)+len(t.OutputAssets))
+	assets = append(assets, t.ReferenceAssets...)
+	assets = append(assets, t.OutputAssets...)
+	return assets, nil
 }
 
 func (r *stubStudioRepo) FailRunningTurns(_ context.Context, reason string) error {
@@ -257,9 +272,112 @@ func (r *stubStudioRepo) ListGalleryTurns(_ context.Context, _ string, _, _ int)
 	return nil, 0, nil
 }
 
+func (r *stubStudioRepo) ListPresets(_ context.Context) ([]*ImageStudioPreset, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make([]*ImageStudioPreset, 0, len(r.presets))
+	for _, p := range r.presets {
+		cp := *p
+		out = append(out, &cp)
+	}
+	return out, nil
+}
+
+func (r *stubStudioRepo) CreatePreset(_ context.Context, p *ImageStudioPreset) (*ImageStudioPreset, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.nextPresetID++
+	cp := *p
+	cp.ID = r.nextPresetID
+	now := time.Now()
+	cp.CreatedAt = now
+	cp.UpdatedAt = now
+	r.presets[cp.ID] = &cp
+	out := cp
+	return &out, nil
+}
+
+func (r *stubStudioRepo) UpdatePresetName(_ context.Context, id int64, name string) (*ImageStudioPreset, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	p, ok := r.presets[id]
+	if !ok {
+		return nil, ErrImageStudioPresetNotFound
+	}
+	p.Name = name
+	p.UpdatedAt = time.Now()
+	cp := *p
+	return &cp, nil
+}
+
+func (r *stubStudioRepo) DeletePreset(_ context.Context, id int64) (*ImageStudioPreset, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	p, ok := r.presets[id]
+	if !ok {
+		return nil, ErrImageStudioPresetNotFound
+	}
+	cp := *p
+	delete(r.presets, id)
+	return &cp, nil
+}
+
+func (r *stubStudioRepo) FindPresetByLocalKey(_ context.Context, localKey string) (*ImageStudioPreset, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, p := range r.presets {
+		if p.LocalKey == localKey {
+			cp := *p
+			return &cp, nil
+		}
+	}
+	return nil, nil
+}
+
+func (r *stubStudioRepo) FindPresetBySHA256(_ context.Context, sum string) (*ImageStudioPreset, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, p := range r.presets {
+		if p.SHA256 == sum {
+			cp := *p
+			return &cp, nil
+		}
+	}
+	return nil, nil
+}
+
+func (r *stubStudioRepo) ListReferencedLocalKeys(_ context.Context, keys []string) (map[string]struct{}, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	wanted := make(map[string]struct{}, len(keys))
+	for _, k := range keys {
+		wanted[k] = struct{}{}
+	}
+	refs := make(map[string]struct{})
+	for _, p := range r.presets {
+		if _, ok := wanted[p.LocalKey]; ok {
+			refs[p.LocalKey] = struct{}{}
+		}
+	}
+	for _, t := range r.turns {
+		for _, a := range t.ReferenceAssets {
+			if _, ok := wanted[a.LocalKey]; ok {
+				refs[a.LocalKey] = struct{}{}
+			}
+		}
+		for _, a := range t.OutputAssets {
+			if _, ok := wanted[a.LocalKey]; ok {
+				refs[a.LocalKey] = struct{}{}
+			}
+		}
+	}
+	return refs, nil
+}
+
 type stubStudioAccountRepo struct {
 	AccountRepository
-	acc *Account
+	acc         *Account
+	schedulable []Account
 }
 
 func (r stubStudioAccountRepo) GetByID(_ context.Context, id int64) (*Account, error) {
@@ -268,6 +386,10 @@ func (r stubStudioAccountRepo) GetByID(_ context.Context, id int64) (*Account, e
 		return &cp, nil
 	}
 	return nil, nil
+}
+
+func (r stubStudioAccountRepo) ListSchedulableByGroupID(_ context.Context, _ int64) ([]Account, error) {
+	return append([]Account(nil), r.schedulable...), nil
 }
 
 func TestAdminImageStudioAsyncGenerateCancelAndRecovery(t *testing.T) {
@@ -299,7 +421,7 @@ func TestAdminImageStudioAsyncGenerateCancelAndRecovery(t *testing.T) {
 	cancelObserved := make(chan struct{})
 	pngBytes := []byte{0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A}
 
-	svc.batchRunner = func(ctx context.Context, _ *Group, _ *Account, model, prompt, _, _ string, _ int, _ []studioBinaryRef, _ []studioTurnText) (*studioAccountRunResult, error) {
+	svc.batchRunner = func(ctx context.Context, _ *Group, _ *Account, model, prompt, _, _, _ string, _ int, _ []studioBinaryRef, _ []studioTurnText) (*studioAccountRunResult, error) {
 		if prompt == "wait-cancel" {
 			<-ctx.Done()
 			close(cancelObserved)
@@ -360,4 +482,171 @@ func TestAdminImageStudioAsyncGenerateCancelAndRecovery(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("expected background task context to be cancelled")
 	}
+}
+
+func TestAdminImageStudioPresetsDedupAndSafeCleanup(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.Pricing.DataDir = t.TempDir()
+	cfg.JWT.Secret = "unit-test-secret"
+
+	repo := newStubStudioRepo()
+	accID := int64(42)
+	svc := NewAdminImageStudioService(
+		repo,
+		nil,
+		stubStudioAccountRepo{acc: &Account{ID: accID, Name: "relay-1", Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Status: StatusActive}},
+		nil, nil, nil, nil, nil, nil, nil, cfg,
+	)
+
+	pngBytes := []byte{0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x01, 0x02}
+	dataURL := "data:image/png;base64," + base64.StdEncoding.EncodeToString(pngBytes)
+
+	preset1, err := svc.CreatePreset(context.Background(), 1, ImageStudioCreatePresetInput{
+		Name:    "固定主角",
+		DataURL: dataURL,
+	})
+	require.NoError(t, err)
+	require.NotEmpty(t, preset1.LocalKey)
+	require.NotEmpty(t, preset1.URL)
+
+	presetPath, err := svc.resolveSafeLocalPath(preset1.LocalKey)
+	require.NoError(t, err)
+	require.FileExists(t, presetPath)
+
+	presetDup, err := svc.CreatePreset(context.Background(), 1, ImageStudioCreatePresetInput{
+		Name:    "固定主角",
+		DataURL: dataURL,
+	})
+	require.NoError(t, err)
+	require.Equal(t, preset1.ID, presetDup.ID)
+	require.Equal(t, preset1.LocalKey, presetDup.LocalKey)
+
+	renamed, err := svc.UpdatePreset(context.Background(), preset1.ID, "女主正视图")
+	require.NoError(t, err)
+	require.Equal(t, "女主正视图", renamed.Name)
+
+	refsByKey, err := svc.prepareReferenceImages(context.Background(), nil, ImageStudioGenerateInput{
+		ReferenceAssetKeys: []string{preset1.LocalKey},
+	})
+	require.NoError(t, err)
+	require.Len(t, refsByKey, 1)
+	require.Equal(t, "女主正视图", refsByKey[0].Asset.Label)
+	require.Equal(t, preset1.LocalKey, refsByKey[0].Asset.LocalKey)
+
+	refsByUpload, err := svc.prepareReferenceImages(context.Background(), nil, ImageStudioGenerateInput{
+		ReferenceUploads: []ImageStudioUploadInput{{Label: "重复上传", DataURL: dataURL}},
+	})
+	require.NoError(t, err)
+	require.Len(t, refsByUpload, 1)
+	require.Equal(t, preset1.LocalKey, refsByUpload[0].Asset.LocalKey)
+
+	sess, err := repo.CreateSession(context.Background(), &ImageStudioSession{UserID: 1, Title: "test"})
+	require.NoError(t, err)
+	turn1, err := repo.CreateTurn(context.Background(), &ImageStudioTurn{
+		SessionID:       sess.ID,
+		UserID:          1,
+		Prompt:          "use preset 1",
+		Model:           "gpt-image-1.5",
+		Status:          imageStudioStatusSucceeded,
+		ReferenceAssets: []ImageStudioAsset{{LocalKey: preset1.LocalKey, Label: renamed.Name}},
+	})
+	require.NoError(t, err)
+	turn2, err := repo.CreateTurn(context.Background(), &ImageStudioTurn{
+		SessionID:       sess.ID,
+		UserID:          1,
+		Prompt:          "use preset 2",
+		Model:           "gpt-image-1.5",
+		Status:          imageStudioStatusSucceeded,
+		ReferenceAssets: []ImageStudioAsset{{LocalKey: preset1.LocalKey, Label: renamed.Name}},
+	})
+	require.NoError(t, err)
+
+	require.NoError(t, svc.DeleteTurn(context.Background(), turn1.ID))
+	require.FileExists(t, presetPath)
+
+	require.NoError(t, svc.DeletePreset(context.Background(), preset1.ID))
+	require.FileExists(t, presetPath)
+
+	require.NoError(t, svc.DeleteTurn(context.Background(), turn2.ID))
+	_, statErr := os.Stat(presetPath)
+	require.ErrorIs(t, statErr, os.ErrNotExist)
+}
+
+func TestAdminImageStudioGroupRoutingAndOpenAIEditFidelity(t *testing.T) {
+	grp := &Group{ID: 7, Name: "image-group", Platform: PlatformOpenAI, Status: StatusActive}
+	svc := NewAdminImageStudioService(
+		nil, nil,
+		stubStudioAccountRepo{
+			schedulable: []Account{
+				{
+					ID: 1, Name: "only-2.5", Platform: PlatformOpenAI, Type: AccountTypeAPIKey,
+					Status: StatusActive, Schedulable: true, Priority: 1,
+					Credentials: map[string]any{"model_mapping": map[string]any{"gpt-image-2.5-sunburst": "gpt-image-2.5-sunburst"}},
+				},
+				{
+					ID: 2, Name: "paused-2.6", Platform: PlatformOpenAI, Type: AccountTypeAPIKey,
+					Status: StatusActive, Schedulable: false, Priority: 1,
+					Credentials: map[string]any{"model_mapping": map[string]any{"gpt-image-2.6-sunburst": "gpt-image-2.6-sunburst"}},
+				},
+				{
+					ID: 3, Name: "ok-2.6", Platform: PlatformOpenAI, Type: AccountTypeAPIKey,
+					Status: StatusActive, Schedulable: true, Priority: 5,
+					Credentials: map[string]any{"model_mapping": map[string]any{"gpt-image-2.6-sunburst": "gpt-image-2.6-sunburst"}},
+				},
+			},
+		},
+		nil, nil, nil, nil, nil, nil, nil, &config.Config{},
+	)
+
+	cands, err := svc.selectGroupCandidates(context.Background(), grp, "gpt-image-2.6-sunburst")
+	require.NoError(t, err)
+	require.Len(t, cands, 1)
+	require.Equal(t, int64(3), cands[0].ID)
+
+	_, err = svc.selectGroupCandidates(context.Background(), grp, "gpt-image-9.9")
+	require.Error(t, err)
+
+	refs := []studioBinaryRef{{MimeType: "image/png", Data: []byte{0x89, 0x50, 0x4E, 0x47}}}
+	history := []studioTurnText{
+		{UserPrompt: "黑紫万圣节南瓜机能外套角色自拍"},
+	}
+	composed := composeStudioPromptWithHistory("跪在地上双手叉腰，胸肌轮廓在内衣下明显", refs, history)
+	require.Contains(t, composed, "黑紫万圣节南瓜机能外套角色自拍")
+	require.Contains(t, composed, "跪在地上双手叉腰，胸肌轮廓在内衣下明显")
+	require.Equal(t, "裸提示词", composeStudioPromptWithHistory("裸提示词", refs, nil))
+
+	body, contentType, err := buildStudioOpenAIMultipartBody("gpt-image-2.6-sunburst", composed, 1, "1024x1536", "high", "high", refs)
+	require.NoError(t, err)
+	_, params, err := mime.ParseMediaType(contentType)
+	require.NoError(t, err)
+	form, err := multipart.NewReader(bytes.NewReader(body), params["boundary"]).ReadForm(1 << 20)
+	require.NoError(t, err)
+	defer func() { _ = form.RemoveAll() }()
+	require.Equal(t, []string{"high"}, form.Value["input_fidelity"])
+	require.Equal(t, []string{"high"}, form.Value["quality"])
+
+	bodyAuto, contentTypeAuto, err := buildStudioOpenAIMultipartBody("gpt-image-2.6-sunburst", "edit", 1, "auto", "auto", "", refs)
+	require.NoError(t, err)
+	_, paramsAuto, err := mime.ParseMediaType(contentTypeAuto)
+	require.NoError(t, err)
+	formAuto, err := multipart.NewReader(bytes.NewReader(bodyAuto), paramsAuto["boundary"]).ReadForm(1 << 20)
+	require.NoError(t, err)
+	defer func() { _ = formAuto.RemoveAll() }()
+	require.Empty(t, formAuto.Value["input_fidelity"])
+
+	echoed := &studioAccountRunResult{
+		ResponseText: composed,
+		Outputs:      []studioRawOutput{{RevisedPrompt: composed}},
+	}
+	stripEchoedStudioResponseText(echoed, "跪在地上双手叉腰", composed)
+	require.Empty(t, echoed.ResponseText)
+	require.Empty(t, echoed.Outputs[0].RevisedPrompt)
+
+	genuine := &studioAccountRunResult{
+		ResponseText: "Adjusted outerwear to stay open",
+		Outputs:      []studioRawOutput{{RevisedPrompt: "Adjusted outerwear to stay open"}},
+	}
+	stripEchoedStudioResponseText(genuine, "跪在地上双手叉腰", composed)
+	require.Equal(t, "Adjusted outerwear to stay open", genuine.ResponseText)
+	require.Equal(t, "Adjusted outerwear to stay open", genuine.Outputs[0].RevisedPrompt)
 }

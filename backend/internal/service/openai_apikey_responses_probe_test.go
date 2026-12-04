@@ -209,4 +209,66 @@ func TestSelectResponsesProbeModel(t *testing.T) {
 		"model_mapping": map[string]any{"a": "gpt-*"},
 	}}
 	require.Equal(t, openai.DefaultTestModel, selectResponsesProbeModel(acctAllWild))
+
+	// Pure image-only mappings (concrete or wildcard) -> empty string (skip probe).
+	acctImageOnly := &Account{Credentials: map[string]any{
+		"model_mapping": map[string]any{
+			"gpt-image-2.5-sunburst": "gpt-image-2.5-sunburst",
+			"gpt-image-2.6-sunburst": "gpt-image-2.6-sunburst",
+		},
+	}}
+	require.Equal(t, "", selectResponsesProbeModel(acctImageOnly))
+
+	acctImageWildcard := &Account{Credentials: map[string]any{
+		"model_mapping": map[string]any{
+			"gpt-image-*": "gpt-image-*",
+		},
+	}}
+	require.Equal(t, "", selectResponsesProbeModel(acctImageWildcard))
+
+	// Mixed image + non-gpt text model must select the text model, never the image model.
+	acctMixed := &Account{Credentials: map[string]any{
+		"model_mapping": map[string]any{
+			"gpt-image-2.5-sunburst": "gpt-image-2.5-sunburst",
+			"claude-sonnet":          "claude-sonnet-4",
+		},
+	}}
+	require.Equal(t, "claude-sonnet-4", selectResponsesProbeModel(acctMixed))
+}
+
+func TestProbeOpenAIAPIKeyResponsesSupportSkipsImageOnlyAccounts(t *testing.T) {
+	updateCalls := make(chan map[string]any, 1)
+	account := Account{
+		ID:          399,
+		Platform:    PlatformOpenAI,
+		Type:        AccountTypeAPIKey,
+		Concurrency: 1,
+		Credentials: map[string]any{
+			"api_key":  "sk-test",
+			"base_url": "https://image-relay.example/v1",
+			"model_mapping": map[string]any{
+				"gpt-image-2.5-sunburst": "gpt-image-2.5-sunburst",
+				"gpt-image-2.6-sunburst": "gpt-image-2.6-sunburst",
+			},
+		},
+	}
+	repo := &snapshotUpdateAccountRepo{
+		stubOpenAIAccountRepo: stubOpenAIAccountRepo{accounts: []Account{account}},
+		updateExtraCalls:      updateCalls,
+	}
+	upstream := &httpUpstreamRecorder{resp: &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     make(http.Header),
+		Body:       io.NopCloser(strings.NewReader(`{"output":[{"type":"function_call","name":"probe_ping"}]}`)),
+	}}
+	svc := &AccountTestService{
+		accountRepo:  repo,
+		httpUpstream: upstream,
+		cfg:          &config.Config{Security: config.SecurityConfig{URLAllowlist: config.URLAllowlistConfig{Enabled: false}}},
+	}
+
+	svc.ProbeOpenAIAPIKeyResponsesSupport(context.Background(), account.ID)
+
+	require.Nil(t, upstream.lastReq, "image-only OpenAI APIKey accounts must not trigger /v1/responses probes")
+	require.Empty(t, updateCalls)
 }

@@ -172,6 +172,63 @@ func (h *ImageStudioHandler) ListGallery(c *gin.Context) {
 	response.Paginated(c, items, total, page, pageSize)
 }
 
+func (h *ImageStudioHandler) ListPresets(c *gin.Context) {
+	items, err := h.svc.ListPresets(c.Request.Context())
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, items)
+}
+
+func (h *ImageStudioHandler) CreatePreset(c *gin.Context) {
+	var input service.ImageStudioCreatePresetInput
+	if err := c.ShouldBindJSON(&input); err != nil {
+		response.BadRequest(c, "invalid request body")
+		return
+	}
+	preset, err := h.svc.CreatePreset(c.Request.Context(), imageStudioActorID(c), input)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, preset)
+}
+
+type updateImageStudioPresetRequest struct {
+	Name string `json:"name"`
+}
+
+func (h *ImageStudioHandler) UpdatePreset(c *gin.Context) {
+	id, ok := parsePositiveIDParam(c, "id")
+	if !ok {
+		return
+	}
+	var req updateImageStudioPresetRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "invalid request body")
+		return
+	}
+	preset, err := h.svc.UpdatePreset(c.Request.Context(), id, req.Name)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, preset)
+}
+
+func (h *ImageStudioHandler) DeletePreset(c *gin.Context) {
+	id, ok := parsePositiveIDParam(c, "id")
+	if !ok {
+		return
+	}
+	if err := h.svc.DeletePreset(c.Request.Context(), id); err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, gin.H{"deleted": true})
+}
+
 func (h *ImageStudioHandler) Generate(c *gin.Context) {
 	var input service.ImageStudioGenerateInput
 	if err := c.ShouldBindJSON(&input); err != nil {
