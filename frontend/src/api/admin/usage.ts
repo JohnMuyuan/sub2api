@@ -210,8 +210,64 @@ export async function cancelCleanupTask(taskId: number): Promise<{ id: number; s
   return data
 }
 
+export interface UsageTraceMediaAsset {
+  role: 'reference' | 'output' | string
+  label?: string
+  mime_type: string
+  size_bytes: number
+  local_key?: string
+  remote_url?: string
+  url?: string
+}
+
+export interface UsageTraceSummary {
+  id: number
+  request_id: string
+  upstream_request_id?: string
+  user_id: number
+  api_key_id: number
+  account_id: number
+  model: string
+  requested_model?: string
+  upstream_model?: string
+  inbound_endpoint?: string
+  upstream_endpoint?: string
+  upstream_url?: string
+  http_method?: string
+  upstream_status?: number
+  input_tokens: number
+  output_tokens: number
+  image_count: number
+  image_size?: string
+  duration_ms: number
+  total_cost: number
+  actual_cost: number
+  stream: boolean
+  created_at: string
+}
+
+export interface UsageTraceDetail {
+  summary: UsageTraceSummary
+  has_trace: boolean
+  prompt: string
+  response_text: string
+  inbound_payload: unknown
+  upstream_request: unknown
+  upstream_response: unknown
+  media_assets: UsageTraceMediaAsset[]
+}
+
+/**
+ * Get captured request/response JSON and media trace for a usage log (admin only)
+ */
+export async function getTrace(id: number): Promise<UsageTraceDetail> {
+  const { data } = await apiClient.get<UsageTraceDetail>(`/admin/usage/${id}/trace`)
+  return data
+}
+
 export const adminUsageAPI = {
   list,
+  getTrace,
   getStats,
   searchUsers,
   searchApiKeys,

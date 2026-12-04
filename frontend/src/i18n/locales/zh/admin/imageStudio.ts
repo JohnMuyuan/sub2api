@@ -4,6 +4,13 @@ export default {
     description: '直接调用站内分组或单个账号进行生图与连续多轮改图',
     newSession: '新建生图会话',
     untitledSession: '未命名会话',
+    mobile: {
+      sessionsBtn: '会话',
+      paramsBtn: '参数',
+      sessionsTitle: '会话与图库',
+      paramsTitle: '生成参数',
+      closeDrawer: '关闭面板'
+    },
     tabs: {
       chat: '对话改图',
       gallery: '历史图库'

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strconv"
+	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
@@ -254,8 +255,18 @@ func (h *ImageStudioHandler) ServeAsset(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
+	cacheControl := "private, max-age=3600"
+	if c.Query("download") != "1" {
+		if thumb := strings.TrimSpace(c.Query("thumb")); thumb != "" {
+			if thumbPath, thumbMime := h.svc.ResolveAssetThumbnail(c.Query("key"), fullPath, thumb); thumbMime != "" {
+				fullPath = thumbPath
+				mimeType = thumbMime
+				cacheControl = "private, max-age=86400"
+			}
+		}
+	}
 	c.Header("Content-Type", mimeType)
-	c.Header("Cache-Control", "private, max-age=3600")
+	c.Header("Cache-Control", cacheControl)
 	if c.Query("download") == "1" {
 		c.Header("Content-Disposition", fmt.Sprintf("attachment; filename=%q", filepath.Base(fullPath)))
 	}

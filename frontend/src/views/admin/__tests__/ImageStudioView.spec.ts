@@ -442,14 +442,45 @@ describe('ImageStudioView', () => {
     expect(wrapper.text()).toContain('→ gpt-image-2.6-upstream')
     expect(wrapper.text()).toContain('参考图保真')
 
+    const autoRatioBtn = wrapper.findAll('button').find((b) => b.text().trim() === '自动' && b.attributes('aria-pressed') !== undefined)
+    expect(autoRatioBtn).toBeTruthy()
+    await autoRatioBtn!.trigger('click')
+
     await wrapper.get('#studioPromptInput').setValue('跪地叉腰')
     await wrapper.get('form').trigger('submit')
     await flushPromises()
 
     expect(vi.mocked(imageStudioAPI.generate).mock.calls[0][0]).toMatchObject({
       model: 'gpt-image-2.6-sunburst',
+      aspect_ratio: 'auto',
       input_fidelity: 'high'
     })
+    wrapper.unmount()
+  })
+
+  it('uses thumbnail URLs on cards and original URL in lightbox', async () => {
+    const i18n = createI18n({
+      legacy: false,
+      locale: 'zh',
+      messages: { zh: { ...zhCommon, admin: zhAdmin } },
+      missingWarn: false,
+      fallbackWarn: false
+    })
+    const wrapper = shallowMount(ImageStudioView, {
+      global: { plugins: [i18n], renderStubDefaultSlot: true }
+    })
+    await flushPromises()
+
+    const cardImg = wrapper.findAll('img').find((img) => img.attributes('src')?.includes('a1.png'))
+    expect(cardImg).toBeTruthy()
+    expect(cardImg!.attributes('src')).toContain('thumb=md')
+
+    await cardImg!.trigger('click')
+    await flushPromises()
+    const lightboxImg = wrapper.find('dialog.studio-lightbox img')
+    expect(lightboxImg.exists()).toBe(true)
+    expect(lightboxImg.attributes('src')).not.toContain('thumb=')
+    expect(lightboxImg.attributes('src')).toContain('a1.png')
     wrapper.unmount()
   })
 })

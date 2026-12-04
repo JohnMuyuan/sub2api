@@ -11,6 +11,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
+	"image/color"
+	_ "image/gif"
+	"image/jpeg"
+	_ "image/png"
 	"io"
 	"mime"
 	"mime/multipart"
@@ -35,8 +40,11 @@ import (
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/usagetrace"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
+	xdraw "golang.org/x/image/draw"
+	_ "golang.org/x/image/webp"
 )
 
 const (
@@ -361,6 +369,96 @@ func (s *AdminImageStudioService) VerifyAndResolveAsset(localKey string, exp int
 	return fullPath, mimeType, nil
 }
 
+func normalizeStudioThumbPreset(raw string) (string, int) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "sm", "small":
+		return "sm", 240
+	case "1", "true", "md", "medium":
+		return "md", 640
+	default:
+		return "", 0
+	}
+}
+
+func (s *AdminImageStudioService) thumbnailCachePath(localKey, preset string) string {
+	return filepath.Join(s.studioBaseDir(), ".thumbs", preset, studioSHA256Hex([]byte(localKey))+".jpg")
+}
+
+func (s *AdminImageStudioService) removeCachedThumbnails(localKey string) {
+	for _, preset := range []string{"sm", "md"} {
+		_ = os.Remove(s.thumbnailCachePath(localKey, preset))
+	}
+}
+
+// ResolveAssetThumbnail returns a cached JPEG thumbnail for supported images,
+// falling back to the original file if resizing is unnecessary or unsupported.
+func (s *AdminImageStudioService) ResolveAssetThumbnail(localKey, fullPath, thumbMode string) (string, string) {
+	preset, maxEdge := normalizeStudioThumbPreset(thumbMode)
+	if preset == "" || maxEdge <= 0 {
+		return fullPath, ""
+	}
+	srcInfo, err := os.Stat(fullPath)
+	if err != nil {
+		return fullPath, ""
+	}
+	thumbPath := s.thumbnailCachePath(localKey, preset)
+	if thumbInfo, statErr := os.Stat(thumbPath); statErr == nil && !thumbInfo.IsDir() && !thumbInfo.ModTime().Before(srcInfo.ModTime()) {
+		return thumbPath, "image/jpeg"
+	}
+
+	f, err := os.Open(fullPath)
+	if err != nil {
+		return fullPath, ""
+	}
+	srcImg, _, decodeErr := image.Decode(f)
+	_ = f.Close()
+	if decodeErr != nil {
+		return fullPath, ""
+	}
+
+	bounds := srcImg.Bounds()
+	srcW, srcH := bounds.Dx(), bounds.Dy()
+	if srcW <= 0 || srcH <= 0 {
+		return fullPath, ""
+	}
+	if srcW <= maxEdge && srcH <= maxEdge && srcInfo.Size() <= 120*1024 {
+		return fullPath, ""
+	}
+
+	dstW, dstH := srcW, srcH
+	if srcW >= srcH && srcW > maxEdge {
+		dstW = maxEdge
+		dstH = max(1, int(int64(srcH)*int64(maxEdge)/int64(srcW)))
+	} else if srcH > srcW && srcH > maxEdge {
+		dstH = maxEdge
+		dstW = max(1, int(int64(srcW)*int64(maxEdge)/int64(srcH)))
+	}
+
+	dst := image.NewRGBA(image.Rect(0, 0, dstW, dstH))
+	xdraw.Draw(dst, dst.Bounds(), image.NewUniform(color.RGBA{R: 255, G: 255, B: 255, A: 255}), image.Point{}, xdraw.Src)
+	xdraw.BiLinear.Scale(dst, dst.Bounds(), srcImg, bounds, xdraw.Over, nil)
+
+	if err := os.MkdirAll(filepath.Dir(thumbPath), 0o755); err != nil {
+		return fullPath, ""
+	}
+	tmpPath := thumbPath + "." + uuid.NewString() + ".tmp"
+	outFile, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return fullPath, ""
+	}
+	encErr := jpeg.Encode(outFile, dst, &jpeg.Options{Quality: 82})
+	closeErr := outFile.Close()
+	if encErr != nil || closeErr != nil {
+		_ = os.Remove(tmpPath)
+		return fullPath, ""
+	}
+	if err := os.Rename(tmpPath, thumbPath); err != nil {
+		_ = os.Remove(tmpPath)
+		return fullPath, ""
+	}
+	return thumbPath, "image/jpeg"
+}
+
 func (s *AdminImageStudioService) resolveSafeLocalPath(localKey string) (string, error) {
 	cleaned := filepath.Clean(filepath.FromSlash(strings.TrimSpace(localKey)))
 	if cleaned == "." || strings.HasPrefix(cleaned, "..") || filepath.IsAbs(cleaned) {
@@ -531,6 +629,7 @@ func (s *AdminImageStudioService) cleanupLocalFiles(assets []ImageStudioAsset) {
 		if fullPath, err := s.resolveSafeLocalPath(a.LocalKey); err == nil {
 			_ = os.Remove(fullPath)
 		}
+		s.removeCachedThumbnails(a.LocalKey)
 	}
 }
 
@@ -571,6 +670,7 @@ func (s *AdminImageStudioService) cleanupUnreferencedLocalFiles(assets []ImageSt
 		if fullPath, err := s.resolveSafeLocalPath(k); err == nil {
 			_ = os.Remove(fullPath)
 		}
+		s.removeCachedThumbnails(k)
 	}
 }
 
@@ -1238,6 +1338,22 @@ func (s *AdminImageStudioService) runTurnAsync(
 		runBatch = s.batchRunner
 	}
 
+	traceCollector := usagetrace.NewCollector()
+	traceCollector.SetInboundStructured(http.MethodPost, "/api/v1/admin/image-studio/generate", map[string]any{
+		"session_id":      turn.SessionID,
+		"turn_id":         turn.ID,
+		"prompt":          turn.Prompt,
+		"model":           turn.Model,
+		"route_mode":      turn.RouteMode,
+		"aspect_ratio":    turn.AspectRatio,
+		"image_size":      turn.ImageSize,
+		"input_fidelity":  inputFidelity,
+		"requested_count": turn.RequestedCount,
+		"reference_count": len(refs),
+		"history_turns":   len(history),
+	}, turn.Prompt)
+	taskCtx = usagetrace.WithCollector(taskCtx, traceCollector)
+
 	var usedAccount *Account
 	var runRes *studioAccountRunResult
 	var execErr error
@@ -1339,7 +1455,30 @@ func (s *AdminImageStudioService) runTurnAsync(
 		}
 		return
 	}
-	s.recordStudioUsageBestEffort(userID, selectedGroup, usedAccount, updated)
+	refMedia := make([]usagetrace.MediaAsset, 0, len(updated.ReferenceAssets))
+	for _, a := range updated.ReferenceAssets {
+		refMedia = append(refMedia, usagetrace.MediaAsset{
+			Role:      "reference",
+			Label:     a.Label,
+			MimeType:  a.MimeType,
+			SizeBytes: a.SizeBytes,
+			LocalKey:  a.LocalKey,
+			RemoteURL: a.RemoteURL,
+		})
+	}
+	outMedia := make([]usagetrace.MediaAsset, 0, len(updated.OutputAssets))
+	for _, a := range updated.OutputAssets {
+		outMedia = append(outMedia, usagetrace.MediaAsset{
+			Role:      "output",
+			Label:     a.Label,
+			MimeType:  a.MimeType,
+			SizeBytes: a.SizeBytes,
+			LocalKey:  a.LocalKey,
+			RemoteURL: a.RemoteURL,
+		})
+	}
+	traceCollector.SetStudioOutcome(updated.ResponseText, refMedia, outMedia)
+	s.recordStudioUsageBestEffort(userID, selectedGroup, usedAccount, updated, traceCollector)
 }
 
 func (s *AdminImageStudioService) prepareReferenceImages(
@@ -2244,13 +2383,16 @@ func downloadStudioImageURL(ctx context.Context, rawURL string) ([]byte, string,
 	return data, normalizeStudioImageMime(resp.Header.Get("Content-Type"), data), nil
 }
 
-func (s *AdminImageStudioService) recordStudioUsageBestEffort(userID int64, group *Group, account *Account, turn *ImageStudioTurn) {
+func (s *AdminImageStudioService) recordStudioUsageBestEffort(userID int64, group *Group, account *Account, turn *ImageStudioTurn, traceCollector *usagetrace.Collector) {
 	if s.usageLogRepo == nil || s.apiKeyRepo == nil || account == nil || turn == nil || len(turn.OutputAssets) == 0 {
 		return
 	}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
+		if traceCollector != nil {
+			ctx = usagetrace.WithCollector(ctx, traceCollector)
+		}
 
 		apiKeyID, err := s.ensureStudioInternalAPIKeyID(ctx, userID)
 		if err != nil || apiKeyID <= 0 {

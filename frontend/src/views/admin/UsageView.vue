@@ -152,6 +152,7 @@
             :cache-rate-audience="props.observerMode ? 'user' : 'admin'"
             @sort="handleSort"
             @userClick="handleUserClick"
+            @viewTrace="handleOpenTrace"
             @ipGeoBatchFailed="handleIpGeoBatchFailed"
           />
           <Pagination v-if="pagination.total > 0" :page="pagination.page" :total="pagination.total" :page-size="pagination.page_size" @update:page="handlePageChange" @update:pageSize="handlePageSizeChange" />
@@ -202,6 +203,12 @@
     :hide-actions="true"
     @close="showBalanceHistoryModal = false; balanceHistoryUser = null"
   />
+  <UsageTraceModal
+    v-if="!props.observerMode"
+    :show="showTraceModal"
+    :usage-id="selectedTraceUsageId"
+    @close="showTraceModal = false; selectedTraceUsageId = null"
+  />
 </template>
 
 <script setup lang="ts">
@@ -227,6 +234,7 @@ import UsageStatsCards from '@/components/admin/usage/UsageStatsCards.vue'; impo
 import UsageTable from '@/components/admin/usage/UsageTable.vue'; import UsageExportProgress from '@/components/admin/usage/UsageExportProgress.vue'
 import UserTokenRanking from '@/components/admin/usage/UserTokenRanking.vue'
 import UsageCleanupDialog from '@/components/admin/usage/UsageCleanupDialog.vue'
+import UsageTraceModal from '@/components/admin/usage/UsageTraceModal.vue'
 import UserBalanceHistoryModal from '@/components/admin/user/UserBalanceHistoryModal.vue'
 import OpsErrorLogTable from '@/views/admin/ops/components/OpsErrorLogTable.vue'
 import OpsErrorDetailModal from '@/views/admin/ops/components/OpsErrorDetailModal.vue'
@@ -278,6 +286,14 @@ const cleanupDialogVisible = ref(false)
 // Balance history modal state
 const showBalanceHistoryModal = ref(false)
 const balanceHistoryUser = ref<AdminUser | null>(null)
+const showTraceModal = ref(false)
+const selectedTraceUsageId = ref<number | null>(null)
+
+const handleOpenTrace = (usageId: number) => {
+  if (props.observerMode) return
+  selectedTraceUsageId.value = usageId
+  showTraceModal.value = true
+}
 
 const breakdownFilters = computed(() => {
   const f: Record<string, any> = {}
@@ -727,7 +743,7 @@ const exportToExcel = async () => {
 }
 
 // Column visibility
-const ALWAYS_VISIBLE = ['user', 'created_at']
+const ALWAYS_VISIBLE = ['user', 'created_at', 'trace']
 const DEFAULT_HIDDEN_COLUMNS = ['request_id', 'upstream_request_id', 'user_agent']
 const HIDDEN_COLUMNS_KEY = 'usage-hidden-columns'
 const HIDDEN_COLUMNS_VERSION_KEY = 'usage-hidden-columns-version'
@@ -753,7 +769,8 @@ const allColumns = computed(() => [
   { key: 'request_id', label: t('admin.usage.requestId'), sortable: false },
   { key: 'upstream_request_id', label: t('admin.usage.upstreamRequestId'), sortable: false },
   { key: 'user_agent', label: t('usage.userAgent'), sortable: false },
-  { key: 'ip_address', label: t('admin.usage.ipAddress'), sortable: false }
+  { key: 'ip_address', label: t('admin.usage.ipAddress'), sortable: false },
+  ...(!props.observerMode ? [{ key: 'trace', label: t('admin.usage.traceColumn'), sortable: false }] : [])
 ])
 
 const hiddenColumns = reactive<Set<string>>(new Set())

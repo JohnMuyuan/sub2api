@@ -100,6 +100,7 @@ var ProviderSet = wire.NewSet(
 	NewPelicanShowcaseRepository,     // 鹈鹕测智用户展示快照仓储
 	NewPelicanGroupTestRepository,    // 鹈鹕测智分组测试计划与结果仓储
 	NewAdminImageStudioRepository,
+	NewUsageTraceRepository,
 	NewControlledExperimentRepository,
 	NewProxyRepository,
 	NewRedeemCodeRepository,

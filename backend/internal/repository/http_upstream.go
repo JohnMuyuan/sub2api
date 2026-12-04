@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/requesttiming"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/usagetrace"
 	"github.com/Wei-Shaw/sub2api/internal/requestcapture"
 	"io"
 	"log/slog"
@@ -418,10 +419,12 @@ func doUpstreamRequest(client *http.Client, req *http.Request) (result *http.Res
 	defer func() { timingTrace.Response(result, resultErr) }()
 	_, observeCapture := requestcapture.FromContext(req.Context()).ObserveHTTPRequest(req, requestcapture.AccountFromContext(req.Context()))
 	defer func() { observeCapture(result, resultErr) }()
+	observeTrace := usagetrace.FromContext(req.Context()).ObserveUpstreamRequest(req)
 
 	ctx, cancel := context.WithCancel(req.Context())
 	resp, err := servertiming.Do(client, req.WithContext(ctx))
 	if err != nil {
+		observeTrace(resp, err)
 		cancel()
 		return resp, err
 	}
@@ -435,6 +438,7 @@ func doUpstreamRequest(client *http.Client, req *http.Request) (result *http.Res
 	if encoding := strings.TrimSpace(resp.Header.Get("Content-Encoding")); encoding == "" || strings.EqualFold(encoding, "identity") {
 		resp.Body = requesttiming.WrapStage(req.Context(), resp.Body, "decoded_body_first")
 	}
+	observeTrace(resp, nil)
 	resp.Body = &cancelOnCloseBody{ReadCloser: resp.Body, cancel: cancel}
 	return resp, nil
 }

@@ -76,9 +76,16 @@ func RegisterGatewayRoutes(
 	opsErrorLogger := handler.OpsErrorLoggerMiddleware(opsService)
 	var captureTraffic gin.HandlerFunc
 	if h.Admin != nil && h.Admin.RequestCapture != nil {
-		captureTraffic = middleware.RequestCapture(h.Admin.RequestCapture.Manager)
+		rawCapture := middleware.RequestCapture(h.Admin.RequestCapture.Manager)
+		captureTraffic = func(c *gin.Context) {
+			middleware.AttachUsageTrace(c)
+			rawCapture(c)
+		}
 	} else {
-		captureTraffic = func(c *gin.Context) { c.Next() }
+		captureTraffic = func(c *gin.Context) {
+			middleware.AttachUsageTrace(c)
+			c.Next()
+		}
 	}
 
 	endpointNorm := handler.InboundEndpointMiddleware()

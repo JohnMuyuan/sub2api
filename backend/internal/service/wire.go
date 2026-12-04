@@ -1193,6 +1193,7 @@ var ProviderSet = wire.NewSet(
 	NewPelicanShowcaseService,
 	NewPelicanGroupTestService,
 	NewAdminImageStudioService,
+	NewUsageTraceService,
 	NewControlledExperimentGateway,
 	NewControlledExperimentService,
 	ProvideScheduledTestService,

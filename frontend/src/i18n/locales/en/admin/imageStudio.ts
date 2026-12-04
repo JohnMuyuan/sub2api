@@ -4,6 +4,13 @@ export default {
     description: 'Generate and iteratively edit images directly with configured groups or accounts',
     newSession: 'New Session',
     untitledSession: 'Untitled Session',
+    mobile: {
+      sessionsBtn: 'Sessions',
+      paramsBtn: 'Settings',
+      sessionsTitle: 'Sessions & Gallery',
+      paramsTitle: 'Generation Settings',
+      closeDrawer: 'Close panel'
+    },
     tabs: {
       chat: 'Sessions',
       gallery: 'Gallery'

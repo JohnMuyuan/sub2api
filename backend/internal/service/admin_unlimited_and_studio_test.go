@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"image"
+	"image/color"
+	"image/png"
 	"mime"
 	"mime/multipart"
 	"net/url"
@@ -649,4 +652,46 @@ func TestAdminImageStudioGroupRoutingAndOpenAIEditFidelity(t *testing.T) {
 	stripEchoedStudioResponseText(genuine, "跪在地上双手叉腰", composed)
 	require.Equal(t, "Adjusted outerwear to stay open", genuine.ResponseText)
 	require.Equal(t, "Adjusted outerwear to stay open", genuine.Outputs[0].RevisedPrompt)
+}
+
+func TestAdminImageStudioThumbnailGenerationAndCleanup(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.Pricing.DataDir = t.TempDir()
+	cfg.JWT.Secret = "thumb-test-secret"
+
+	svc := NewAdminImageStudioService(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, cfg)
+	largeImg := image.NewRGBA(image.Rect(0, 0, 1200, 800))
+	for y := 0; y < 800; y += 10 {
+		for x := 0; x < 1200; x += 10 {
+			largeImg.Set(x, y, color.RGBA{R: 120, G: 80, B: 200, A: 255})
+		}
+	}
+	var buf bytes.Buffer
+	require.NoError(t, png.Encode(&buf, largeImg))
+
+	asset, err := svc.saveAsset(context.Background(), "image/png", "#1", "", buf.Bytes())
+	require.NoError(t, err)
+	srcPath, err := svc.resolveSafeLocalPath(asset.LocalKey)
+	require.NoError(t, err)
+
+	mdPath, mdMime := svc.ResolveAssetThumbnail(asset.LocalKey, srcPath, "md")
+	require.Equal(t, "image/jpeg", mdMime)
+	require.FileExists(t, mdPath)
+	f, err := os.Open(mdPath)
+	require.NoError(t, err)
+	mdCfg, _, err := image.DecodeConfig(f)
+	_ = f.Close()
+	require.NoError(t, err)
+	require.Equal(t, 640, mdCfg.Width)
+	require.LessOrEqual(t, mdCfg.Height, 640)
+
+	smPath, smMime := svc.ResolveAssetThumbnail(asset.LocalKey, srcPath, "sm")
+	require.Equal(t, "image/jpeg", smMime)
+	require.FileExists(t, smPath)
+
+	svc.cleanupLocalFiles([]ImageStudioAsset{asset})
+	_, err = os.Stat(mdPath)
+	require.ErrorIs(t, err, os.ErrNotExist)
+	_, err = os.Stat(smPath)
+	require.ErrorIs(t, err, os.ErrNotExist)
 }

@@ -13,6 +13,7 @@ import (
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/usagetrace"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
 
@@ -158,20 +159,52 @@ const (
 	usageLogCreateStateCanceled
 )
 
+func recordUsageLogTrace(ctx context.Context, log *service.UsageLog) {
+	if log == nil {
+		return
+	}
+	meta := usagetrace.UsageLogMeta{
+		UsageLogID: log.ID,
+		RequestID:  log.RequestID,
+		APIKeyID:   log.APIKeyID,
+		UserID:     log.UserID,
+		AccountID:  log.AccountID,
+		Model:      log.Model,
+		CreatedAt:  log.CreatedAt,
+	}
+	if log.UpstreamModel != nil {
+		meta.UpstreamModel = *log.UpstreamModel
+	}
+	if log.InboundEndpoint != nil {
+		meta.InboundEndpoint = *log.InboundEndpoint
+	}
+	usagetrace.RecordUsageLog(ctx, meta)
+}
+
 func (r *usageLogRepository) Create(ctx context.Context, log *service.UsageLog) (bool, error) {
 	if log == nil {
 		return false, nil
 	}
 
+	var (
+		inserted bool
+		err      error
+	)
 	if tx := dbent.TxFromContext(ctx); tx != nil {
-		return r.createSingle(ctx, tx.Client(), log)
+		inserted, err = r.createSingle(ctx, tx.Client(), log)
+	} else {
+		requestID := strings.TrimSpace(log.RequestID)
+		if requestID == "" {
+			inserted, err = r.createSingle(ctx, r.sql, log)
+		} else {
+			log.RequestID = requestID
+			inserted, err = r.createBatched(ctx, log)
+		}
 	}
-	requestID := strings.TrimSpace(log.RequestID)
-	if requestID == "" {
-		return r.createSingle(ctx, r.sql, log)
+	if err == nil {
+		recordUsageLogTrace(ctx, log)
 	}
-	log.RequestID = requestID
-	return r.createBatched(ctx, log)
+	return inserted, err
 }
 
 func (r *usageLogRepository) CreateBestEffort(ctx context.Context, log *service.UsageLog) error {
@@ -181,16 +214,25 @@ func (r *usageLogRepository) CreateBestEffort(ctx context.Context, log *service.
 
 	if tx := dbent.TxFromContext(ctx); tx != nil {
 		_, err := r.createSingle(ctx, tx.Client(), log)
+		if err == nil {
+			recordUsageLogTrace(ctx, log)
+		}
 		return err
 	}
 	if r.db == nil {
 		_, err := r.createSingle(ctx, r.sql, log)
+		if err == nil {
+			recordUsageLogTrace(ctx, log)
+		}
 		return err
 	}
 
 	r.ensureBestEffortBatcher()
 	if r.bestEffortBatchCh == nil {
 		_, err := r.createSingle(ctx, r.sql, log)
+		if err == nil {
+			recordUsageLogTrace(ctx, log)
+		}
 		return err
 	}
 
@@ -216,6 +258,9 @@ func (r *usageLogRepository) CreateBestEffort(ctx context.Context, log *service.
 
 	select {
 	case err := <-req.resultCh:
+		if err == nil {
+			recordUsageLogTrace(ctx, log)
+		}
 		return err
 	case <-ctx.Done():
 		return service.MarkUsageLogCreateDropped(ctx.Err())

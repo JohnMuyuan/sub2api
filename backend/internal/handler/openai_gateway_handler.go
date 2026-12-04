@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/requesttiming"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/usagetrace"
 	"io"
 	"net/http"
 	"runtime/debug"
@@ -539,6 +540,7 @@ func usageRecordContext(parent context.Context, base context.Context) context.Co
 	if requestID, _ := parent.Value(ctxkey.RequestID).(string); strings.TrimSpace(requestID) != "" {
 		base = context.WithValue(base, ctxkey.RequestID, strings.TrimSpace(requestID))
 	}
+	base = usagetrace.WithCollector(base, usagetrace.FromContext(parent))
 	return requesttiming.With(base, requesttiming.From(parent))
 }
 

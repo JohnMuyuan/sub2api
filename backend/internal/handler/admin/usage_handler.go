@@ -25,6 +25,7 @@ type UsageHandler struct {
 	apiKeyService  *service.APIKeyService
 	adminService   service.AdminService
 	cleanupService *service.UsageCleanupService
+	traceService   *service.UsageTraceService
 }
 
 // NewUsageHandler creates a new admin usage handler
@@ -40,6 +41,38 @@ func NewUsageHandler(
 		adminService:   adminService,
 		cleanupService: cleanupService,
 	}
+}
+
+// ProvideUsageHandler wires UsageHandler with UsageTraceService for dependency injection.
+func ProvideUsageHandler(
+	usageService *service.UsageService,
+	apiKeyService *service.APIKeyService,
+	adminService service.AdminService,
+	cleanupService *service.UsageCleanupService,
+	traceService *service.UsageTraceService,
+) *UsageHandler {
+	h := NewUsageHandler(usageService, apiKeyService, adminService, cleanupService)
+	h.traceService = traceService
+	return h
+}
+
+// GetTrace returns the detailed request/response payload trace for a single usage record.
+// GET /api/v1/admin/usage/:id/trace
+func (h *UsageHandler) GetTrace(c *gin.Context) {
+	id, ok := parsePositiveIDParam(c, "id")
+	if !ok {
+		return
+	}
+	if h.traceService == nil {
+		response.NotFound(c, "Usage trace service is unavailable")
+		return
+	}
+	detail, err := h.traceService.GetTraceForUsageLog(c.Request.Context(), id)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, detail)
 }
 
 // CreateUsageCleanupTaskRequest represents cleanup task creation request

@@ -1,0 +1,133 @@
+package usagetrace
+
+import (
+	"bytes"
+	"encoding/base64"
+	"encoding/json"
+	"io"
+	"mime/multipart"
+	"net/http"
+	"net/textproto"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
+
+func TestCollectorMultipartAndOpenAIImageResponseSanitization(t *testing.T) {
+	pngBytes := []byte{0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x01, 0x02, 0x03}
+	var mp bytes.Buffer
+	mw := multipart.NewWriter(&mp)
+	require.NoError(t, mw.WriteField("model", "gpt-image-2.6-sunburst"))
+	require.NoError(t, mw.WriteField("prompt", "保持万圣节机能外套敞开"))
+	require.NoError(t, mw.WriteField("input_fidelity", "high"))
+	hdr := textproto.MIMEHeader{}
+	hdr.Set("Content-Disposition", `form-data; name="image"; filename="ref_1.png"`)
+	hdr.Set("Content-Type", "image/png")
+	part, err := mw.CreatePart(hdr)
+	require.NoError(t, err)
+	_, err = part.Write(pngBytes)
+	require.NoError(t, err)
+	require.NoError(t, mw.Close())
+
+	inReq, err := http.NewRequest(http.MethodPost, "http://localhost/v1/images/edits", bytes.NewReader(mp.Bytes()))
+	require.NoError(t, err)
+	inReq.Header.Set("Content-Type", mw.FormDataContentType())
+
+	collector := NewCollector()
+	collector.ObserveInboundHTTP(inReq)
+	_, err = io.ReadAll(inReq.Body)
+	require.NoError(t, err)
+	require.NoError(t, inReq.Body.Close())
+
+	upReq, err := http.NewRequest(http.MethodPost, "https://upstream.example/v1/images/edits?key=secret-123", bytes.NewReader(mp.Bytes()))
+	require.NoError(t, err)
+	upReq.Header.Set("Content-Type", mw.FormDataContentType())
+	observeResp := collector.ObserveUpstreamRequest(upReq)
+	_, err = io.ReadAll(upReq.Body)
+	require.NoError(t, err)
+	require.NoError(t, upReq.Body.Close())
+
+	bigB64 := base64.StdEncoding.EncodeToString(bytes.Repeat(pngBytes, 30))
+	respJSON, err := json.Marshal(map[string]any{
+		"data": []map[string]any{
+			{
+				"b64_json":       bigB64,
+				"revised_prompt": "Keep the Halloween jacket open",
+			},
+		},
+		"api_key": "should-be-redacted",
+	})
+	require.NoError(t, err)
+	upResp := &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"application/json"}},
+		Body:       io.NopCloser(bytes.NewReader(respJSON)),
+	}
+	observeResp(upResp, nil)
+	_, err = io.ReadAll(upResp.Body)
+	require.NoError(t, err)
+	require.NoError(t, upResp.Body.Close())
+
+	rec := collector.BuildRecord(UsageLogMeta{
+		UsageLogID:    88,
+		RequestID:     "req-88",
+		Model:         "gpt-image-2.6-sunburst",
+		UpstreamModel: "gpt-image-2.6-sunburst",
+	})
+	require.NotNil(t, rec)
+	require.Equal(t, int64(88), rec.UsageLogID)
+	require.Equal(t, "保持万圣节机能外套敞开", rec.Prompt)
+	require.Equal(t, "Keep the Halloween jacket open", rec.ResponseText)
+	require.Contains(t, rec.UpstreamURL, "key=%5Bredacted%5D")
+	require.NotContains(t, rec.UpstreamURL, "secret-123")
+	require.NotContains(t, string(rec.UpstreamResponse), bigB64)
+	require.Contains(t, string(rec.UpstreamResponse), "[base64 image/png omitted")
+	require.Contains(t, string(rec.UpstreamResponse), `"[redacted]"`)
+	require.Len(t, rec.MediaAssets, 2)
+	require.Equal(t, "reference", rec.MediaAssets[0].Role)
+	require.Equal(t, "output", rec.MediaAssets[1].Role)
+	require.Nil(t, collector.BuildRecord(UsageLogMeta{UsageLogID: 88}), "second build must be deduplicated")
+}
+
+func TestCollectorSSEChatStreamSummary(t *testing.T) {
+	inBody := `{"model":"gpt-5.4","stream":true,"messages":[{"role":"user","content":"Hello world"}]}`
+	inReq, err := http.NewRequest(http.MethodPost, "http://localhost/v1/chat/completions", strings.NewReader(inBody))
+	require.NoError(t, err)
+	inReq.Header.Set("Content-Type", "application/json")
+
+	collector := NewCollector()
+	collector.ObserveInboundHTTP(inReq)
+	_, _ = io.ReadAll(inReq.Body)
+	_ = inReq.Body.Close()
+
+	upReq, err := http.NewRequest(http.MethodPost, "https://api.openai.com/v1/chat/completions", strings.NewReader(inBody))
+	require.NoError(t, err)
+	upReq.Header.Set("Content-Type", "application/json")
+	observeResp := collector.ObserveUpstreamRequest(upReq)
+	_, _ = io.ReadAll(upReq.Body)
+	_ = upReq.Body.Close()
+
+	ssePayload := strings.Join([]string{
+		`data: {"id":"1","model":"gpt-5.4","choices":[{"delta":{"content":"Hi "}}]}`,
+		`data: {"id":"1","model":"gpt-5.4","choices":[{"delta":{"content":"there!"}}]}`,
+		`data: {"id":"1","model":"gpt-5.4","choices":[],"usage":{"prompt_tokens":10,"completion_tokens":2}}`,
+		`data: [DONE]`,
+		"",
+	}, "\n")
+	upResp := &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+		Body:       io.NopCloser(strings.NewReader(ssePayload)),
+	}
+	observeResp(upResp, nil)
+	_, _ = io.ReadAll(upResp.Body)
+	_ = upResp.Body.Close()
+
+	rec := collector.BuildRecord(UsageLogMeta{UsageLogID: 99, RequestID: "req-99", Model: "gpt-5.4"})
+	require.NotNil(t, rec)
+	require.Equal(t, "Hello world", rec.Prompt)
+	require.Equal(t, "Hi there!", rec.ResponseText)
+	require.Contains(t, string(rec.UpstreamResponse), `"stream":true`)
+	require.Contains(t, string(rec.UpstreamResponse), `"assembled_text":"Hi there!"`)
+}

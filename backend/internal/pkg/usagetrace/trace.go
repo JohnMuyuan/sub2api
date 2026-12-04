@@ -1,0 +1,1271 @@
+package usagetrace
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"io"
+	"mime"
+	"mime/multipart"
+	"net/http"
+	"net/url"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+	"unicode/utf8"
+)
+
+const (
+	maxJSONCaptureBytes      = 256 << 10 // 256 KB for regular text/JSON bodies
+	maxImageJSONCaptureBytes = 24 << 20  // 24 MB for image-bearing JSON/multipart bodies
+	maxMediaAssetBytes       = 12 << 20  // 12 MB per captured media image
+	maxMediaAssetsPerRole    = 4
+	maxStringFieldRunes      = 12000
+	maxSSETextBytes          = 32 << 10
+)
+
+type contextKey struct{}
+
+// MediaAsset describes a reference or generated image linked to a request trace.
+type MediaAsset struct {
+	Role      string `json:"role"` // "reference" or "output"
+	Label     string `json:"label,omitempty"`
+	MimeType  string `json:"mime_type"`
+	SizeBytes int64  `json:"size_bytes"`
+	LocalKey  string `json:"local_key,omitempty"`
+	RemoteURL string `json:"remote_url,omitempty"`
+	URL       string `json:"url,omitempty"`
+	Data      []byte `json:"-"`
+}
+
+// UsageLogMeta carries the immutable identifiers copied when a usage_log row is persisted.
+type UsageLogMeta struct {
+	UsageLogID      int64
+	RequestID       string
+	APIKeyID        int64
+	UserID          int64
+	AccountID       int64
+	Model           string
+	UpstreamModel   string
+	InboundEndpoint string
+	CreatedAt       time.Time
+}
+
+// Record is the finalized, sanitized payload snapshot ready for storage.
+type Record struct {
+	UsageLogID       int64           `json:"usage_log_id,omitempty"`
+	RequestID        string          `json:"request_id"`
+	APIKeyID         int64           `json:"api_key_id"`
+	UserID           int64           `json:"user_id"`
+	AccountID        int64           `json:"account_id"`
+	Model            string          `json:"model"`
+	UpstreamModel    string          `json:"upstream_model"`
+	InboundEndpoint  string          `json:"inbound_endpoint"`
+	UpstreamURL      string          `json:"upstream_url"`
+	HTTPMethod       string          `json:"http_method"`
+	UpstreamStatus   int             `json:"upstream_status"`
+	Prompt           string          `json:"prompt"`
+	ResponseText     string          `json:"response_text"`
+	InboundPayload   json.RawMessage `json:"inbound_payload"`
+	UpstreamRequest  json.RawMessage `json:"upstream_request"`
+	UpstreamResponse json.RawMessage `json:"upstream_response"`
+	MediaAssets      []MediaAsset    `json:"media_assets"`
+	CreatedAt        time.Time       `json:"created_at"`
+}
+
+type recorderHolder struct {
+	fn func(*Record)
+}
+
+var globalRecorder atomic.Value
+
+// SetRecorder installs the process-wide async trace persistence sink.
+func SetRecorder(fn func(*Record)) {
+	globalRecorder.Store(recorderHolder{fn: fn})
+}
+
+// RecordUsageLog finalizes the context's Collector (if present) and hands the snapshot
+// to the registered recorder without ever blocking the caller.
+func RecordUsageLog(ctx context.Context, meta UsageLogMeta) {
+	c := FromContext(ctx)
+	if c == nil {
+		return
+	}
+	holder, _ := globalRecorder.Load().(recorderHolder)
+	if holder.fn == nil {
+		return
+	}
+	rec := c.BuildRecord(meta)
+	if rec == nil {
+		return
+	}
+	holder.fn(rec)
+}
+
+// WithCollector attaches a trace Collector to ctx.
+func WithCollector(ctx context.Context, c *Collector) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if c == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, contextKey{}, c)
+}
+
+// FromContext retrieves the active trace Collector from ctx, or nil.
+func FromContext(ctx context.Context) *Collector {
+	if ctx == nil {
+		return nil
+	}
+	c, _ := ctx.Value(contextKey{}).(*Collector)
+	return c
+}
+
+// Collector accumulates inbound and upstream request/response snapshots for one request.
+type Collector struct {
+	mu sync.Mutex
+
+	method            string
+	inboundEndpoint   string
+	inboundCT         string
+	inboundBuf        *boundedCaptureBuf
+	inboundStructured any
+	presetPrompt      string
+	presetRespText    string
+	presetMedia       []MediaAsset
+
+	attemptCount     int
+	upstreamURL      string
+	upstreamMethod   string
+	upstreamReqCT    string
+	upstreamReqBuf   *boundedCaptureBuf
+	upstreamStatus   int
+	upstreamRespCT   string
+	upstreamRespHdr  map[string]string
+	upstreamRespBuf  *boundedCaptureBuf
+	upstreamSSE      *sseAccumulator
+	upstreamErr      string
+	recorded         bool
+}
+
+// NewCollector allocates an empty per-request trace Collector.
+func NewCollector() *Collector {
+	return &Collector{}
+}
+
+// ObserveInboundHTTP wraps req.Body with a pass-through bounded capture reader.
+func (c *Collector) ObserveInboundHTTP(req *http.Request) {
+	if c == nil || req == nil {
+		return
+	}
+	ct := strings.TrimSpace(req.Header.Get("Content-Type"))
+	limit := captureLimitForInbound(req.URL.Path, ct)
+
+	c.mu.Lock()
+	c.method = req.Method
+	if req.URL != nil {
+		c.inboundEndpoint = req.URL.Path
+	}
+	c.inboundCT = ct
+	if req.Body != nil && req.Method != http.MethodGet && req.Method != http.MethodHead && !strings.EqualFold(req.Header.Get("Upgrade"), "websocket") {
+		buf := newBoundedCaptureBuf(limit)
+		c.inboundBuf = buf
+		req.Body = &teeReadCloser{rc: req.Body, buf: buf}
+	}
+	c.mu.Unlock()
+}
+
+// SetInboundStructured records a structured inbound payload directly (e.g. Admin Image Studio).
+func (c *Collector) SetInboundStructured(method, endpoint string, payload map[string]any, prompt string) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.method = method
+	c.inboundEndpoint = endpoint
+	c.inboundStructured = payload
+	if strings.TrimSpace(prompt) != "" {
+		c.presetPrompt = strings.TrimSpace(prompt)
+	}
+	c.mu.Unlock()
+}
+
+// SetStudioOutcome attaches already-persisted media assets and response text from Image Studio.
+func (c *Collector) SetStudioOutcome(responseText string, refs, outputs []MediaAsset) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	if strings.TrimSpace(responseText) != "" {
+		c.presetRespText = strings.TrimSpace(responseText)
+	}
+	media := make([]MediaAsset, 0, len(refs)+len(outputs))
+	for _, r := range refs {
+		r.Role = "reference"
+		media = append(media, r)
+	}
+	for _, o := range outputs {
+		o.Role = "output"
+		media = append(media, o)
+	}
+	c.presetMedia = media
+	c.mu.Unlock()
+}
+
+// ObserveUpstreamRequest wraps req.Body and returns a callback to attach to the decompressed response.
+func (c *Collector) ObserveUpstreamRequest(req *http.Request) func(*http.Response, error) {
+	if c == nil || req == nil {
+		return func(*http.Response, error) {}
+	}
+	rawURL := ""
+	if req.URL != nil {
+		rawURL = SanitizeURL(req.URL.String())
+	}
+	ct := strings.TrimSpace(req.Header.Get("Content-Type"))
+	limit := captureLimitForInbound(rawURL, ct)
+
+	var reqBuf *boundedCaptureBuf
+	if req.Body != nil {
+		reqBuf = newBoundedCaptureBuf(limit)
+		req.Body = &teeReadCloser{rc: req.Body, buf: reqBuf}
+	}
+
+	c.mu.Lock()
+	c.attemptCount++
+	attempt := c.attemptCount
+	c.upstreamURL = rawURL
+	c.upstreamMethod = req.Method
+	c.upstreamReqCT = ct
+	c.upstreamReqBuf = reqBuf
+	c.upstreamStatus = 0
+	c.upstreamRespCT = ""
+	c.upstreamRespHdr = nil
+	c.upstreamRespBuf = nil
+	c.upstreamSSE = nil
+	c.upstreamErr = ""
+	c.mu.Unlock()
+
+	return func(resp *http.Response, err error) {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if c.attemptCount != attempt {
+			return
+		}
+		if err != nil {
+			c.upstreamErr = err.Error()
+		}
+		if resp == nil {
+			return
+		}
+		c.upstreamStatus = resp.StatusCode
+		respCT := strings.TrimSpace(resp.Header.Get("Content-Type"))
+		c.upstreamRespCT = respCT
+		c.upstreamRespHdr = pickSafeHeaders(resp.Header)
+		if resp.Body == nil {
+			return
+		}
+		if strings.Contains(strings.ToLower(respCT), "text/event-stream") {
+			acc := newSSEAccumulator()
+			c.upstreamSSE = acc
+			resp.Body = &sseTeeReadCloser{rc: resp.Body, acc: acc}
+			return
+		}
+		respLimit := captureLimitForResponse(c.inboundEndpoint, c.upstreamURL, respCT)
+		buf := newBoundedCaptureBuf(respLimit)
+		c.upstreamRespBuf = buf
+		resp.Body = &teeReadCloser{rc: resp.Body, buf: buf}
+	}
+}
+
+// BuildRecord builds a sanitized, storage-ready Record. Subsequent calls return nil to prevent duplicates.
+func (c *Collector) BuildRecord(meta UsageLogMeta) *Record {
+	if c == nil {
+		return nil
+	}
+	c.mu.Lock()
+	if c.recorded {
+		c.mu.Unlock()
+		return nil
+	}
+	c.recorded = true
+
+	method := c.method
+	if method == "" {
+		method = c.upstreamMethod
+	}
+	inboundEndpoint := strings.TrimSpace(meta.InboundEndpoint)
+	if inboundEndpoint == "" {
+		inboundEndpoint = c.inboundEndpoint
+	}
+	inboundCT := c.inboundCT
+	var inboundRaw []byte
+	var inboundTruncated bool
+	if c.inboundBuf != nil {
+		inboundRaw, inboundTruncated = c.inboundBuf.snapshotAndReset()
+	}
+	inboundStructured := c.inboundStructured
+	presetPrompt := c.presetPrompt
+	presetRespText := c.presetRespText
+	presetMedia := append([]MediaAsset(nil), c.presetMedia...)
+
+	upstreamURL := c.upstreamURL
+	upstreamReqCT := c.upstreamReqCT
+	var upstreamReqRaw []byte
+	var upstreamReqTruncated bool
+	if c.upstreamReqBuf != nil {
+		upstreamReqRaw, upstreamReqTruncated = c.upstreamReqBuf.snapshotAndReset()
+	}
+	upstreamStatus := c.upstreamStatus
+	upstreamRespCT := c.upstreamRespCT
+	upstreamRespHdr := c.upstreamRespHdr
+	var upstreamRespRaw []byte
+	var upstreamRespTruncated bool
+	if c.upstreamRespBuf != nil {
+		upstreamRespRaw, upstreamRespTruncated = c.upstreamRespBuf.snapshotAndReset()
+	}
+	sse := c.upstreamSSE
+	upstreamErr := c.upstreamErr
+	attemptCount := c.attemptCount
+	c.mu.Unlock()
+
+	var media []MediaAsset
+	hasPresetRefs := false
+	hasPresetOutputs := false
+	for _, m := range presetMedia {
+		if m.Role == "reference" {
+			hasPresetRefs = true
+		}
+		if m.Role == "output" {
+			hasPresetOutputs = true
+		}
+		media = append(media, m)
+	}
+
+	var inboundObj any
+	if inboundStructured != nil {
+		inboundObj = sanitizeValue(inboundStructured, nil, "", 0)
+	} else if len(inboundRaw) > 0 {
+		var inRefs []MediaAsset
+		inboundObj, inRefs = parseAndSanitizeBody(inboundCT, inboundRaw, inboundTruncated, "reference", !hasPresetRefs)
+		media = append(media, inRefs...)
+	}
+
+	var upstreamReqObj any
+	if len(upstreamReqRaw) > 0 {
+		// Reference media is already captured from inbound or studio presets.
+		upstreamReqObj, _ = parseAndSanitizeBody(upstreamReqCT, upstreamReqRaw, upstreamReqTruncated, "reference", false)
+	}
+	if attemptCount > 1 {
+		if m, ok := upstreamReqObj.(map[string]any); ok {
+			m["_trace_attempt_count"] = attemptCount
+		}
+	}
+
+	var upstreamRespObj any
+	var sseText string
+	if sse != nil {
+		var sseMedia []MediaAsset
+		upstreamRespObj, sseText, sseMedia = sse.summarize(!hasPresetOutputs)
+		media = append(media, sseMedia...)
+	} else if len(upstreamRespRaw) > 0 {
+		var outAssets []MediaAsset
+		upstreamRespObj, outAssets = parseAndSanitizeBody(upstreamRespCT, upstreamRespRaw, upstreamRespTruncated, "output", !hasPresetOutputs)
+		media = append(media, outAssets...)
+	} else if upstreamErr != "" || upstreamStatus > 0 {
+		m := map[string]any{}
+		if upstreamStatus > 0 {
+			m["status"] = upstreamStatus
+		}
+		if upstreamErr != "" {
+			m["error"] = upstreamErr
+		}
+		if len(upstreamRespHdr) > 0 {
+			m["headers"] = upstreamRespHdr
+		}
+		upstreamRespObj = m
+	}
+
+	prompt := presetPrompt
+	if prompt == "" {
+		prompt = extractPrompt(inboundObj)
+	}
+	if prompt == "" {
+		prompt = extractPrompt(upstreamReqObj)
+	}
+
+	respText := presetRespText
+	if respText == "" && sseText != "" {
+		respText = sseText
+	}
+	if respText == "" {
+		respText = extractResponseText(upstreamRespObj)
+	}
+
+	createdAt := meta.CreatedAt
+	if createdAt.IsZero() {
+		createdAt = time.Now()
+	}
+
+	return &Record{
+		UsageLogID:       meta.UsageLogID,
+		RequestID:        strings.TrimSpace(meta.RequestID),
+		APIKeyID:         meta.APIKeyID,
+		UserID:           meta.UserID,
+		AccountID:        meta.AccountID,
+		Model:            strings.TrimSpace(meta.Model),
+		UpstreamModel:    strings.TrimSpace(meta.UpstreamModel),
+		InboundEndpoint:  inboundEndpoint,
+		UpstreamURL:      upstreamURL,
+		HTTPMethod:       method,
+		UpstreamStatus:   upstreamStatus,
+		Prompt:           truncateRunes(prompt, maxStringFieldRunes),
+		ResponseText:     truncateRunes(respText, maxStringFieldRunes),
+		InboundPayload:   marshalJSONOrEmpty(inboundObj),
+		UpstreamRequest:  marshalJSONOrEmpty(upstreamReqObj),
+		UpstreamResponse: marshalJSONOrEmpty(upstreamRespObj),
+		MediaAssets:      media,
+		CreatedAt:        createdAt,
+	}
+}
+
+func captureLimitForInbound(path, contentType string) int {
+	lowerCT := strings.ToLower(contentType)
+	lowerPath := strings.ToLower(path)
+	if strings.Contains(lowerCT, "multipart/form-data") ||
+		strings.Contains(lowerPath, "/images/") ||
+		strings.Contains(lowerPath, "generatecontent") {
+		return maxImageJSONCaptureBytes
+	}
+	return maxJSONCaptureBytes
+}
+
+func captureLimitForResponse(inboundPath, upstreamURL, contentType string) int {
+	lowerCT := strings.ToLower(contentType)
+	if strings.HasPrefix(lowerCT, "image/") {
+		return maxMediaAssetBytes
+	}
+	combined := strings.ToLower(inboundPath + " " + upstreamURL)
+	if strings.Contains(combined, "/images/") ||
+		strings.Contains(combined, "generatecontent") ||
+		strings.Contains(combined, "/responses") {
+		return maxImageJSONCaptureBytes
+	}
+	return maxJSONCaptureBytes
+}
+
+// SanitizeURL redacts sensitive query parameters such as Gemini ?key=...
+func SanitizeURL(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return strings.TrimSpace(raw)
+	}
+	u.User = nil
+	q := u.Query()
+	changed := false
+	for k := range q {
+		lk := strings.ToLower(k)
+		if lk == "key" || lk == "api_key" || lk == "apikey" || lk == "token" || lk == "access_token" || lk == "auth" || lk == "sig" || lk == "signature" {
+			q.Set(k, "[redacted]")
+			changed = true
+		}
+	}
+	if changed {
+		u.RawQuery = q.Encode()
+	}
+	return u.String()
+}
+
+func pickSafeHeaders(h http.Header) map[string]string {
+	if len(h) == 0 {
+		return nil
+	}
+	out := make(map[string]string)
+	for _, key := range []string{"Content-Type", "X-Request-Id", "Openai-Request-Id", "Request-Id", "X-Amzn-Requestid"} {
+		if v := strings.TrimSpace(h.Get(key)); v != "" {
+			out[strings.ToLower(key)] = v
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+type boundedCaptureBuf struct {
+	mu        sync.Mutex
+	buf       bytes.Buffer
+	limit     int
+	truncated bool
+}
+
+func newBoundedCaptureBuf(limit int) *boundedCaptureBuf {
+	if limit <= 0 {
+		limit = maxJSONCaptureBytes
+	}
+	return &boundedCaptureBuf{limit: limit}
+}
+
+func (b *boundedCaptureBuf) Write(p []byte) {
+	if b == nil || len(p) == 0 {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	rem := b.limit - b.buf.Len()
+	if rem <= 0 {
+		b.truncated = true
+		return
+	}
+	if len(p) > rem {
+		_, _ = b.buf.Write(p[:rem])
+		b.truncated = true
+		return
+	}
+	_, _ = b.buf.Write(p)
+}
+
+func (b *boundedCaptureBuf) snapshotAndReset() ([]byte, bool) {
+	if b == nil {
+		return nil, false
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	out := append([]byte(nil), b.buf.Bytes()...)
+	trunc := b.truncated
+	b.buf.Reset()
+	return out, trunc
+}
+
+type teeReadCloser struct {
+	rc  io.ReadCloser
+	buf *boundedCaptureBuf
+}
+
+func (t *teeReadCloser) Read(p []byte) (int, error) {
+	n, err := t.rc.Read(p)
+	if n > 0 {
+		t.buf.Write(p[:n])
+	}
+	return n, err
+}
+
+func (t *teeReadCloser) Close() error {
+	return t.rc.Close()
+}
+
+type sseTeeReadCloser struct {
+	rc  io.ReadCloser
+	acc *sseAccumulator
+}
+
+func (t *sseTeeReadCloser) Read(p []byte) (int, error) {
+	n, err := t.rc.Read(p)
+	if n > 0 {
+		t.acc.Write(p[:n])
+	}
+	return n, err
+}
+
+func (t *sseTeeReadCloser) Close() error {
+	t.acc.Flush()
+	return t.rc.Close()
+}
+
+type sseAccumulator struct {
+	mu         sync.Mutex
+	lineBuf    bytes.Buffer
+	eventCount int
+	textBuf    strings.Builder
+	model      string
+	usage      any
+	finalEvent any
+	errorEvent any
+	media      []MediaAsset
+}
+
+func newSSEAccumulator() *sseAccumulator {
+	return &sseAccumulator{}
+}
+
+func (a *sseAccumulator) Write(p []byte) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for len(p) > 0 {
+		idx := bytes.IndexByte(p, '\n')
+		if idx < 0 {
+			if a.lineBuf.Len() < maxImageJSONCaptureBytes {
+				_, _ = a.lineBuf.Write(p)
+			}
+			return
+		}
+		if a.lineBuf.Len() < maxImageJSONCaptureBytes {
+			_, _ = a.lineBuf.Write(p[:idx])
+		}
+		line := strings.TrimSpace(a.lineBuf.String())
+		a.lineBuf.Reset()
+		a.consumeLineLocked(line)
+		p = p[idx+1:]
+	}
+}
+
+func (a *sseAccumulator) Flush() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.lineBuf.Len() > 0 {
+		line := strings.TrimSpace(a.lineBuf.String())
+		a.lineBuf.Reset()
+		a.consumeLineLocked(line)
+	}
+}
+
+func (a *sseAccumulator) consumeLineLocked(line string) {
+	if !strings.HasPrefix(line, "data:") {
+		return
+	}
+	payload := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+	if payload == "" || payload == "[DONE]" {
+		return
+	}
+	a.eventCount++
+	var obj map[string]any
+	if err := json.Unmarshal([]byte(payload), &obj); err != nil {
+		return
+	}
+
+	if m, _ := obj["model"].(string); m != "" && a.model == "" {
+		a.model = m
+	}
+	if u, ok := obj["usage"]; ok && u != nil {
+		a.usage = u
+	}
+
+	eventType, _ := obj["type"].(string)
+	switch eventType {
+	case "response.output_text.delta":
+		if delta, _ := obj["delta"].(string); delta != "" {
+			a.appendTextLocked(delta)
+		}
+	case "content_block_delta":
+		if delta, ok := obj["delta"].(map[string]any); ok {
+			if txt, _ := delta["text"].(string); txt != "" {
+				a.appendTextLocked(txt)
+			}
+		}
+	case "response.completed", "response.failed", "response.incomplete", "message_stop", "error":
+		var extracted []MediaAsset
+		sanitized := sanitizeValue(obj, &extracted, "output", 0)
+		a.appendMediaLocked(extracted)
+		if eventType == "error" || eventType == "response.failed" {
+			a.errorEvent = sanitized
+		} else {
+			a.finalEvent = sanitized
+		}
+		if respObj, ok := obj["response"].(map[string]any); ok {
+			if m, _ := respObj["model"].(string); m != "" {
+				a.model = m
+			}
+			if u, ok := respObj["usage"]; ok && u != nil {
+				a.usage = u
+			}
+		}
+		return
+	}
+
+	// OpenAI Chat Completions stream delta
+	if choices, ok := obj["choices"].([]any); ok {
+		for _, ch := range choices {
+			cm, ok := ch.(map[string]any)
+			if !ok {
+				continue
+			}
+			if delta, ok := cm["delta"].(map[string]any); ok {
+				if content, _ := delta["content"].(string); content != "" {
+					a.appendTextLocked(content)
+				}
+			}
+		}
+	}
+
+	// Gemini SSE chunk
+	if candidates, ok := obj["candidates"].([]any); ok {
+		for _, cand := range candidates {
+			cm, ok := cand.(map[string]any)
+			if !ok {
+				continue
+			}
+			content, _ := cm["content"].(map[string]any)
+			parts, _ := content["parts"].([]any)
+			for _, part := range parts {
+				pm, ok := part.(map[string]any)
+				if !ok {
+					continue
+				}
+				if txt, _ := pm["text"].(string); txt != "" {
+					a.appendTextLocked(txt)
+				}
+			}
+		}
+		var extracted []MediaAsset
+		sanitized := sanitizeValue(obj, &extracted, "output", 0)
+		a.appendMediaLocked(extracted)
+		a.finalEvent = sanitized
+		return
+	}
+
+	// Inline image_generation_call partial/final item in Responses stream
+	if strings.Contains(eventType, "image_generation_call") || obj["b64_json"] != nil || obj["result"] != nil {
+		var extracted []MediaAsset
+		sanitized := sanitizeValue(obj, &extracted, "output", 0)
+		a.appendMediaLocked(extracted)
+		a.finalEvent = sanitized
+	} else if a.finalEvent == nil || obj["usage"] != nil || obj["error"] != nil {
+		a.finalEvent = sanitizeValue(obj, nil, "", 0)
+		if obj["error"] != nil {
+			a.errorEvent = a.finalEvent
+		}
+	}
+}
+
+func (a *sseAccumulator) appendTextLocked(delta string) {
+	if a.textBuf.Len() >= maxSSETextBytes {
+		return
+	}
+	rem := maxSSETextBytes - a.textBuf.Len()
+	if len(delta) > rem {
+		delta = truncateBytesUTF8(delta, rem)
+	}
+	a.textBuf.WriteString(delta)
+}
+
+func (a *sseAccumulator) appendMediaLocked(items []MediaAsset) {
+	for _, item := range items {
+		if len(a.media) >= maxMediaAssetsPerRole {
+			return
+		}
+		a.media = append(a.media, item)
+	}
+}
+
+func (a *sseAccumulator) summarize(keepMedia bool) (map[string]any, string, []MediaAsset) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.lineBuf.Len() > 0 {
+		line := strings.TrimSpace(a.lineBuf.String())
+		a.lineBuf.Reset()
+		a.consumeLineLocked(line)
+	}
+	text := strings.TrimSpace(a.textBuf.String())
+	out := map[string]any{
+		"stream":      true,
+		"event_count": a.eventCount,
+	}
+	if a.model != "" {
+		out["model"] = a.model
+	}
+	if a.usage != nil {
+		out["usage"] = sanitizeValue(a.usage, nil, "", 0)
+	}
+	if text != "" {
+		out["assembled_text"] = text
+	}
+	if a.errorEvent != nil {
+		out["error"] = a.errorEvent
+	}
+	if a.finalEvent != nil {
+		out["final_event"] = a.finalEvent
+	}
+	var media []MediaAsset
+	if keepMedia && len(a.media) > 0 {
+		media = append([]MediaAsset(nil), a.media...)
+	}
+	a.media = nil
+	return out, text, media
+}
+
+func parseAndSanitizeBody(contentType string, raw []byte, truncated bool, mediaRole string, captureMedia bool) (any, []MediaAsset) {
+	var collected []MediaAsset
+	var target *[]MediaAsset
+	if captureMedia {
+		target = &collected
+	}
+
+	mediaType, params, _ := mime.ParseMediaType(contentType)
+	lowerMT := strings.ToLower(strings.TrimSpace(mediaType))
+
+	if strings.HasPrefix(lowerMT, "image/") {
+		if captureMedia && len(raw) > 0 && len(raw) <= maxMediaAssetBytes {
+			collected = append(collected, MediaAsset{
+				Role:      mediaRole,
+				MimeType:  lowerMT,
+				SizeBytes: int64(len(raw)),
+				Data:      append([]byte(nil), raw...),
+			})
+		}
+		return map[string]any{
+			"_content_type": lowerMT,
+			"_size_bytes":   len(raw),
+		}, collected
+	}
+
+	if lowerMT == "multipart/form-data" && params["boundary"] != "" {
+		obj, files := parseMultipartBody(raw, params["boundary"], mediaRole, captureMedia)
+		if truncated {
+			obj["_truncated"] = true
+		}
+		return obj, files
+	}
+
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) > 0 && (trimmed[0] == '{' || trimmed[0] == '[') {
+		var parsed any
+		if err := json.Unmarshal(trimmed, &parsed); err == nil {
+			sanitized := sanitizeValue(parsed, target, mediaRole, 0)
+			if truncated {
+				if m, ok := sanitized.(map[string]any); ok {
+					m["_truncated"] = true
+				}
+			}
+			return sanitized, collected
+		}
+	}
+
+	// Fallback for truncated JSON or plain text.
+	text := string(trimmed)
+	if !utf8.ValidString(text) {
+		return map[string]any{
+			"_content_type": contentType,
+			"_binary_bytes": len(raw),
+			"_truncated":    truncated,
+		}, collected
+	}
+	out := map[string]any{
+		"_raw_text": truncateRunes(text, maxStringFieldRunes),
+	}
+	if truncated {
+		out["_truncated"] = true
+	}
+	return out, collected
+}
+
+func parseMultipartBody(raw []byte, boundary, mediaRole string, captureMedia bool) (map[string]any, []MediaAsset) {
+	mr := multipart.NewReader(bytes.NewReader(raw), boundary)
+	fields := make(map[string]any)
+	var filesMeta []map[string]any
+	var media []MediaAsset
+	for {
+		part, err := mr.NextPart()
+		if err != nil {
+			break
+		}
+		name := part.FormName()
+		filename := part.FileName()
+		partCT := strings.TrimSpace(part.Header.Get("Content-Type"))
+		data, _ := io.ReadAll(io.LimitReader(part, maxMediaAssetBytes+1))
+		_ = part.Close()
+
+		if filename != "" || strings.HasPrefix(strings.ToLower(partCT), "image/") {
+			mimeType := partCT
+			if mimeType == "" && len(data) > 0 {
+				mimeType = http.DetectContentType(data)
+			}
+			filesMeta = append(filesMeta, map[string]any{
+				"field":        name,
+				"filename":     filename,
+				"content_type": mimeType,
+				"size_bytes":   len(data),
+			})
+			if captureMedia && len(media) < maxMediaAssetsPerRole && len(data) > 0 && len(data) <= maxMediaAssetBytes && strings.HasPrefix(strings.ToLower(mimeType), "image/") {
+				label := filename
+				if label == "" {
+					label = name
+				}
+				media = append(media, MediaAsset{
+					Role:      mediaRole,
+					Label:     label,
+					MimeType:  mimeType,
+					SizeBytes: int64(len(data)),
+					Data:      data,
+				})
+			}
+			continue
+		}
+		val := truncateRunes(string(data), maxStringFieldRunes)
+		if existing, exists := fields[name]; exists {
+			if slice, ok := existing.([]string); ok {
+				fields[name] = append(slice, val)
+			} else if s, ok := existing.(string); ok {
+				fields[name] = []string{s, val}
+			}
+		} else {
+			fields[name] = val
+		}
+	}
+	if len(filesMeta) > 0 {
+		fields["_files"] = filesMeta
+	}
+	return fields, media
+}
+
+func sanitizeValue(v any, media *[]MediaAsset, mediaRole string, depth int) any {
+	if depth > 16 || v == nil {
+		return v
+	}
+	switch x := v.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(x))
+		inlineMime, _ := x["mimeType"].(string)
+		if inlineMime == "" {
+			inlineMime, _ = x["mime_type"].(string)
+		}
+		for k, val := range x {
+			lk := strings.ToLower(strings.TrimSpace(k))
+			if isSecretKey(lk) {
+				out[k] = "[redacted]"
+				continue
+			}
+			if s, ok := val.(string); ok {
+				if replacement, handled := sanitizeBase64Field(lk, s, inlineMime, media, mediaRole); handled {
+					out[k] = replacement
+					continue
+				}
+			}
+			out[k] = sanitizeValue(val, media, mediaRole, depth+1)
+		}
+		return out
+	case []any:
+		limit := len(x)
+		truncated := false
+		if limit > 100 {
+			limit = 100
+			truncated = true
+		}
+		out := make([]any, 0, limit+1)
+		for i := 0; i < limit; i++ {
+			out = append(out, sanitizeValue(x[i], media, mediaRole, depth+1))
+		}
+		if truncated {
+			out = append(out, fmt.Sprintf("[... %d more items omitted]", len(x)-limit))
+		}
+		return out
+	case string:
+		if replacement, handled := sanitizeDataURL(x, media, mediaRole); handled {
+			return replacement
+		}
+		return truncateRunes(x, maxStringFieldRunes)
+	default:
+		return v
+	}
+}
+
+func isSecretKey(lk string) bool {
+	switch lk {
+	case "authorization", "api_key", "apikey", "access_token", "refresh_token", "password", "secret", "cookie", "set-cookie", "x-api-key":
+		return true
+	default:
+		return false
+	}
+}
+
+func sanitizeBase64Field(key, val, mimeHint string, media *[]MediaAsset, mediaRole string) (string, bool) {
+	if rep, ok := sanitizeDataURL(val, media, mediaRole); ok {
+		return rep, true
+	}
+	if len(val) < 256 {
+		return "", false
+	}
+	isImageField := key == "b64_json" ||
+		(key == "data" && strings.HasPrefix(strings.ToLower(mimeHint), "image/")) ||
+		(key == "result" && looksLikeBase64Image(val))
+	if !isImageField {
+		return "", false
+	}
+	decoded, err := base64.StdEncoding.DecodeString(strings.TrimSpace(val))
+	if err != nil {
+		return fmt.Sprintf("[base64 omitted, ~%d bytes]", len(val)*3/4), true
+	}
+	mt := strings.ToLower(strings.TrimSpace(mimeHint))
+	if mt == "" {
+		mt = http.DetectContentType(decoded)
+	}
+	if media != nil && len(*media) < maxMediaAssetsPerRole && len(decoded) > 0 && len(decoded) <= maxMediaAssetBytes && strings.HasPrefix(mt, "image/") {
+		*media = append(*media, MediaAsset{
+			Role:      mediaRole,
+			MimeType:  mt,
+			SizeBytes: int64(len(decoded)),
+			Data:      decoded,
+		})
+	}
+	return fmt.Sprintf("[base64 %s omitted, %s]", mt, formatByteSize(len(decoded))), true
+}
+
+func sanitizeDataURL(val string, media *[]MediaAsset, mediaRole string) (string, bool) {
+	if !strings.HasPrefix(val, "data:") {
+		return "", false
+	}
+	comma := strings.IndexByte(val, ',')
+	if comma <= 5 || comma > 128 {
+		return "", false
+	}
+	meta := val[5:comma]
+	if !strings.Contains(strings.ToLower(meta), ";base64") {
+		return "", false
+	}
+	mimeType := strings.ToLower(strings.TrimSpace(strings.Split(meta, ";")[0]))
+	b64 := strings.TrimSpace(val[comma+1:])
+	approxBytes := len(b64) * 3 / 4
+	if media != nil && len(*media) < maxMediaAssetsPerRole && strings.HasPrefix(mimeType, "image/") && approxBytes <= maxMediaAssetBytes {
+		if decoded, err := base64.StdEncoding.DecodeString(b64); err == nil && len(decoded) > 0 {
+			*media = append(*media, MediaAsset{
+				Role:      mediaRole,
+				MimeType:  mimeType,
+				SizeBytes: int64(len(decoded)),
+				Data:      decoded,
+			})
+			return fmt.Sprintf("[data URL %s omitted, %s]", mimeType, formatByteSize(len(decoded))), true
+		}
+	}
+	return fmt.Sprintf("[data URL %s omitted, ~%s]", mimeType, formatByteSize(approxBytes)), true
+}
+
+func looksLikeBase64Image(val string) bool {
+	// PNG (iVBOR), JPEG (/9j/), WEBP (UklGR), GIF (R0lGOD)
+	return strings.HasPrefix(val, "iVBOR") ||
+		strings.HasPrefix(val, "/9j/") ||
+		strings.HasPrefix(val, "UklGR") ||
+		strings.HasPrefix(val, "R0lGOD")
+}
+
+func extractPrompt(obj any) string {
+	m, ok := obj.(map[string]any)
+	if !ok {
+		return ""
+	}
+	if p, _ := m["prompt"].(string); strings.TrimSpace(p) != "" {
+		return strings.TrimSpace(p)
+	}
+	if reqObj, ok := m["request"].(map[string]any); ok {
+		if p := extractPrompt(reqObj); p != "" {
+			return p
+		}
+	}
+	if inp := m["input"]; inp != nil {
+		if s, ok := inp.(string); ok && strings.TrimSpace(s) != "" {
+			return strings.TrimSpace(s)
+		}
+		if arr, ok := inp.([]any); ok {
+			if txt := lastUserTextFromMessages(arr); txt != "" {
+				return txt
+			}
+		}
+	}
+	if msgs, ok := m["messages"].([]any); ok {
+		if txt := lastUserTextFromMessages(msgs); txt != "" {
+			return txt
+		}
+	}
+	if contents, ok := m["contents"].([]any); ok {
+		for i := len(contents) - 1; i >= 0; i-- {
+			cm, ok := contents[i].(map[string]any)
+			if !ok {
+				continue
+			}
+			role, _ := cm["role"].(string)
+			if role != "" && role != "user" {
+				continue
+			}
+			if txt := joinPartsText(cm["parts"]); txt != "" {
+				return txt
+			}
+		}
+	}
+	return ""
+}
+
+func lastUserTextFromMessages(items []any) string {
+	for i := len(items) - 1; i >= 0; i-- {
+		mm, ok := items[i].(map[string]any)
+		if !ok {
+			continue
+		}
+		role, _ := mm["role"].(string)
+		if role != "" && role != "user" {
+			continue
+		}
+		if txt := extractContentText(mm["content"]); txt != "" {
+			return txt
+		}
+	}
+	return ""
+}
+
+func extractResponseText(obj any) string {
+	m, ok := obj.(map[string]any)
+	if !ok {
+		return ""
+	}
+	if s, _ := m["assembled_text"].(string); strings.TrimSpace(s) != "" {
+		return strings.TrimSpace(s)
+	}
+	if s, _ := m["output_text"].(string); strings.TrimSpace(s) != "" {
+		return strings.TrimSpace(s)
+	}
+	if respObj, ok := m["response"].(map[string]any); ok {
+		if txt := extractResponseText(respObj); txt != "" {
+			return txt
+		}
+	}
+	if data, ok := m["data"].([]any); ok {
+		var notes []string
+		for _, item := range data {
+			im, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			if rp, _ := im["revised_prompt"].(string); strings.TrimSpace(rp) != "" {
+				notes = append(notes, strings.TrimSpace(rp))
+			}
+		}
+		if len(notes) > 0 {
+			return strings.Join(notes, "\n")
+		}
+	}
+	if choices, ok := m["choices"].([]any); ok {
+		for _, ch := range choices {
+			cm, ok := ch.(map[string]any)
+			if !ok {
+				continue
+			}
+			if msg, ok := cm["message"].(map[string]any); ok {
+				if txt := extractContentText(msg["content"]); txt != "" {
+					return txt
+				}
+			}
+		}
+	}
+	if output, ok := m["output"].([]any); ok {
+		var parts []string
+		for _, item := range output {
+			im, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			if rp, _ := im["revised_prompt"].(string); strings.TrimSpace(rp) != "" {
+				parts = append(parts, strings.TrimSpace(rp))
+			}
+			if txt := extractContentText(im["content"]); txt != "" {
+				parts = append(parts, txt)
+			}
+		}
+		if len(parts) > 0 {
+			return strings.Join(parts, "\n")
+		}
+	}
+	if content, ok := m["content"]; ok {
+		if txt := extractContentText(content); txt != "" {
+			return txt
+		}
+	}
+	if candidates, ok := m["candidates"].([]any); ok {
+		for _, cand := range candidates {
+			cm, ok := cand.(map[string]any)
+			if !ok {
+				continue
+			}
+			content, _ := cm["content"].(map[string]any)
+			if txt := joinPartsText(content["parts"]); txt != "" {
+				return txt
+			}
+		}
+	}
+	return ""
+}
+
+func extractContentText(v any) string {
+	switch x := v.(type) {
+	case string:
+		return strings.TrimSpace(x)
+	case []any:
+		var out []string
+		for _, item := range x {
+			im, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			for _, field := range []string{"text", "input_text", "output_text"} {
+				if s, _ := im[field].(string); strings.TrimSpace(s) != "" {
+					out = append(out, strings.TrimSpace(s))
+					break
+				}
+			}
+		}
+		return strings.Join(out, "\n")
+	default:
+		return ""
+	}
+}
+
+func joinPartsText(v any) string {
+	arr, ok := v.([]any)
+	if !ok {
+		return ""
+	}
+	var out []string
+	for _, item := range arr {
+		pm, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		if s, _ := pm["text"].(string); strings.TrimSpace(s) != "" {
+			out = append(out, strings.TrimSpace(s))
+		}
+	}
+	return strings.Join(out, "\n")
+}
+
+func marshalJSONOrEmpty(v any) json.RawMessage {
+	if v == nil {
+		return json.RawMessage("{}")
+	}
+	b, err := json.Marshal(v)
+	if err != nil || len(b) == 0 {
+		return json.RawMessage("{}")
+	}
+	return json.RawMessage(b)
+}
+
+func formatByteSize(n int) string {
+	switch {
+	case n >= 1<<20:
+		return fmt.Sprintf("%.2f MB", float64(n)/(1<<20))
+	case n >= 1<<10:
+		return fmt.Sprintf("%.1f KB", float64(n)/(1<<10))
+	default:
+		return fmt.Sprintf("%d B", n)
+	}
+}
+
+func truncateRunes(s string, maxRunes int) string {
+	if maxRunes <= 0 {
+		return ""
+	}
+	if utf8.RuneCountInString(s) <= maxRunes {
+		return s
+	}
+	runes := []rune(s)
+	return string(runes[:maxRunes]) + "...[truncated]"
+}
+
+func truncateBytesUTF8(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	n := maxBytes
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
+}

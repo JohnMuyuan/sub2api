@@ -1,8 +1,42 @@
 <template>
   <AppLayout>
-    <div class="flex h-[calc(100dvh-6.5rem)] min-h-[580px] flex-col overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-card dark:border-dark-700 dark:bg-dark-800 lg:flex-row">
-      <!-- Left Pane: Sessions & Gallery Switcher -->
-      <aside class="flex w-full shrink-0 flex-col border-b border-gray-200 bg-white dark:border-dark-700 dark:bg-dark-900/60 lg:w-72 lg:border-b-0 lg:border-r">
+    <div class="relative flex h-[calc(100dvh-5.5rem)] min-h-[460px] flex-col overflow-hidden rounded-xl border border-gray-200 bg-white shadow-card dark:border-dark-700 dark:bg-dark-800 sm:rounded-2xl lg:h-[calc(100dvh-6.5rem)] lg:min-h-[580px] lg:flex-row">
+      <!-- Mobile Drawer Backdrop -->
+      <div
+        v-if="!isDesktopLayout && mobileDrawer !== null"
+        class="fixed inset-0 z-40 bg-black/50 backdrop-blur-[1px] lg:hidden"
+        aria-hidden="true"
+        @click="closeMobileDrawer"
+      ></div>
+
+      <!-- Left Pane: Sessions & Gallery Switcher (Drawer on < lg, Sidebar on lg+) -->
+      <aside
+        id="studioSessionsDrawer"
+        :role="!isDesktopLayout && mobileDrawer === 'sessions' ? 'dialog' : undefined"
+        :aria-modal="!isDesktopLayout && mobileDrawer === 'sessions' ? 'true' : undefined"
+        :aria-label="!isDesktopLayout ? t('admin.imageStudio.mobile.sessionsTitle') : undefined"
+        class="studio-drawer-sheet flex-col border-gray-200 bg-white dark:border-dark-700 dark:bg-dark-900 lg:static lg:z-auto lg:flex lg:h-auto lg:w-72 lg:shrink-0 lg:border-r lg:bg-white lg:shadow-none dark:lg:bg-dark-900/60"
+        :class="
+          !isDesktopLayout && mobileDrawer === 'sessions'
+            ? 'fixed inset-y-0 left-0 z-50 flex h-[100svh] w-[min(20rem,84dvw)] border-r shadow-2xl'
+            : 'hidden'
+        "
+      >
+        <div class="flex items-center justify-between border-b border-gray-200 px-3.5 py-2.5 dark:border-dark-700 lg:hidden">
+          <span class="text-sm font-semibold text-gray-900 dark:text-white">
+            {{ t('admin.imageStudio.mobile.sessionsTitle') }}
+          </span>
+          <button
+            ref="sessionsDrawerCloseRef"
+            type="button"
+            class="studio-touch-target inline-flex items-center justify-center rounded-lg p-1.5 text-gray-500 hover:bg-gray-100 hover:text-gray-800 dark:text-dark-300 dark:hover:bg-dark-700"
+            :aria-label="t('admin.imageStudio.mobile.closeDrawer')"
+            @click="closeMobileDrawer"
+          >
+            <Icon name="x" size="sm" />
+          </button>
+        </div>
+
         <div class="space-y-2.5 border-b border-gray-200 p-3.5 dark:border-dark-700">
           <button type="button" class="btn btn-primary w-full" @click="handleCreateNewSession">
             <Icon name="plus" size="sm" />
@@ -35,14 +69,14 @@
             <input
               v-model="searchQuery"
               type="search"
-              class="input py-1.5 pl-9 pr-3 text-xs"
+              class="input py-1.5 pl-9 pr-3 text-base sm:text-xs"
               :placeholder="t('admin.imageStudio.searchPlaceholder')"
               @input="handleSearchInput"
             />
           </div>
         </div>
 
-        <div class="max-h-44 flex-1 space-y-1 overflow-y-auto p-2.5 lg:max-h-none">
+        <div class="flex-1 space-y-1 overflow-y-auto p-2.5">
           <button
             v-for="sess in sessions"
             :key="sess.id"
@@ -56,7 +90,7 @@
             @click="selectSession(sess.id)"
           >
             <div class="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-gray-200 bg-gray-100 dark:border-dark-700 dark:bg-dark-800">
-              <img v-if="sess.cover_url" :src="sess.cover_url" alt="" class="h-full w-full object-cover" loading="lazy" />
+              <img v-if="sess.cover_url" :src="thumbUrlFor(sess.cover_url, 'sm')" alt="" class="h-full w-full object-cover" loading="lazy" decoding="async" />
               <Icon v-else name="sparkles" size="sm" class="text-gray-400 dark:text-dark-400" />
             </div>
             <div class="min-w-0 flex-1">
@@ -94,10 +128,25 @@
       </aside>
 
       <!-- Center Pane: Multi-turn Stage or Gallery -->
-      <section class="flex min-h-0 min-w-0 flex-1 flex-col bg-gray-50/70 dark:bg-dark-950/60">
+      <section
+        :inert="!isDesktopLayout && mobileDrawer !== null"
+        class="flex min-h-0 min-w-0 flex-1 flex-col bg-gray-50/70 dark:bg-dark-950/60"
+      >
         <!-- Stage Header -->
-        <div class="flex h-12 shrink-0 items-center justify-between gap-3 border-b border-gray-200 bg-white px-4 dark:border-dark-700 dark:bg-dark-800">
-          <div class="flex min-w-0 items-center gap-2">
+        <div class="flex min-h-12 shrink-0 items-center justify-between gap-2 border-b border-gray-200 bg-white px-2.5 py-1.5 dark:border-dark-700 dark:bg-dark-800 sm:px-4">
+          <div class="flex min-w-0 items-center gap-1.5 sm:gap-2">
+            <button
+              ref="sessionsDrawerTriggerRef"
+              type="button"
+              data-testid="studio-mobile-sessions-btn"
+              class="btn btn-secondary btn-sm shrink-0 px-2 py-1 text-xs lg:hidden"
+              aria-controls="studioSessionsDrawer"
+              :aria-expanded="!isDesktopLayout && mobileDrawer === 'sessions'"
+              @click="openMobileDrawer('sessions')"
+            >
+              <Icon name="chat" size="xs" />
+              <span>{{ t('admin.imageStudio.mobile.sessionsBtn') }}</span>
+            </button>
             <h2 class="truncate text-sm font-semibold text-gray-900 dark:text-white">
               {{
                 activeView === 'gallery'
@@ -105,37 +154,63 @@
                   : activeSession?.title || t('admin.imageStudio.newSession')
               }}
             </h2>
-            <span v-if="activeView === 'chat' && activeSession" class="badge badge-gray">
+            <span v-if="activeView === 'chat' && activeSession" class="badge badge-gray hidden sm:inline-flex">
               {{ t('admin.imageStudio.turnCount', { count: activeTurns.length }) }}
             </span>
             <span v-else-if="activeView === 'gallery'" class="badge badge-gray">
               {{ t('admin.imageStudio.imageCountBadge', { count: galleryTotal }) }}
             </span>
-            <span class="badge badge-success hidden sm:inline-flex">
+            <span class="badge badge-success hidden xl:inline-flex">
               {{ t('admin.imageStudio.persistedBadge') }}
             </span>
           </div>
 
-          <div v-if="activeView === 'chat'" class="flex shrink-0 items-center gap-2">
+          <div class="flex shrink-0 items-center gap-1.5 sm:gap-2">
             <button
-              v-if="pendingRefs.length > 0"
+              v-if="activeView === 'chat' && pendingRefs.length > 0"
               type="button"
-              class="btn btn-secondary btn-sm"
+              class="btn btn-secondary btn-sm hidden sm:inline-flex"
               @click="clearPendingRefs"
             >
               {{ t('admin.imageStudio.clearRefs') }}
             </button>
             <button
-              v-if="activeSession"
+              v-if="activeView === 'chat' && activeSession"
               type="button"
-              class="btn btn-ghost btn-sm text-red-600 hover:text-red-700 dark:text-red-400"
+              class="btn btn-ghost btn-sm px-2 text-red-600 hover:text-red-700 dark:text-red-400"
+              :aria-label="t('admin.imageStudio.deleteSession')"
               @click="handleDeleteActiveSession"
             >
               <Icon name="trash" size="sm" />
               <span class="hidden sm:inline">{{ t('admin.imageStudio.deleteSession') }}</span>
             </button>
+            <button
+              ref="paramsDrawerTriggerRef"
+              type="button"
+              data-testid="studio-mobile-params-btn"
+              class="btn btn-secondary btn-sm shrink-0 px-2 py-1 text-xs lg:hidden"
+              aria-controls="studioParamsDrawer"
+              :aria-expanded="!isDesktopLayout && mobileDrawer === 'params'"
+              @click="openMobileDrawer('params')"
+            >
+              <Icon name="cog" size="xs" />
+              <span>{{ t('admin.imageStudio.mobile.paramsBtn') }}</span>
+            </button>
           </div>
         </div>
+
+        <!-- Mobile Active Parameters Summary Bar -->
+        <button
+          v-if="activeView === 'chat'"
+          type="button"
+          class="flex w-full shrink-0 items-center justify-between gap-2 border-b border-gray-200/80 bg-gray-50/90 px-3 py-1.5 text-left text-[11px] text-gray-600 transition-colors hover:bg-gray-100 dark:border-dark-700 dark:bg-dark-900/70 dark:text-dark-300 lg:hidden"
+          @click="openMobileDrawer('params')"
+        >
+          <span class="truncate font-medium text-gray-800 dark:text-gray-200">{{ effectiveModel || t('admin.imageStudio.routing.model') }}</span>
+          <span class="shrink-0 font-mono text-gray-500 dark:text-dark-400">
+            {{ aspectRatioLabel }} · {{ imageSize }} · {{ imageCount }}x
+          </span>
+        </button>
 
         <!-- Gallery View -->
         <div v-if="activeView === 'gallery'" class="flex-1 overflow-y-auto p-4 sm:p-5">
@@ -155,9 +230,10 @@
             >
               <div class="group relative aspect-[4/3] overflow-hidden border-b border-gray-100 bg-gray-100 dark:border-dark-700 dark:bg-dark-900">
                 <img
-                  :src="item.asset.url"
+                  :src="thumbUrlFor(item.asset.url, 'md')"
                   :alt="item.prompt"
                   loading="lazy"
+                  decoding="async"
                   class="h-full w-full cursor-zoom-in object-cover transition-transform duration-200 group-hover:scale-[1.02]"
                   @click="openLightboxFromGallery(item)"
                 />
@@ -185,7 +261,7 @@
 
         <!-- Multi-turn Chat Canvas -->
         <template v-else>
-          <div ref="stageScrollRef" class="flex-1 space-y-5 overflow-y-auto p-4 sm:p-6">
+          <div ref="stageScrollRef" class="flex-1 space-y-4 overflow-y-auto p-3 sm:space-y-5 sm:p-6">
             <div v-if="loadingSession" class="flex items-center justify-center py-16">
               <span class="spinner text-primary-600"></span>
             </div>
@@ -203,14 +279,14 @@
             >
               <!-- User Prompt Bubble -->
               <div class="flex justify-end">
-                <div class="max-w-[85%] rounded-2xl rounded-br-sm border border-gray-200 bg-white px-4 py-3 shadow-sm dark:border-dark-700 dark:bg-dark-800">
+                <div class="max-w-[94%] rounded-2xl rounded-br-sm border border-gray-200 bg-white px-3.5 py-2.5 shadow-sm dark:border-dark-700 dark:bg-dark-800 sm:max-w-[85%] sm:px-4 sm:py-3">
                   <div v-if="turn.reference_assets?.length" class="mb-2 flex flex-wrap gap-1.5">
                     <span
                       v-for="refAsset in turn.reference_assets"
                       :key="refAsset.asset_id || refAsset.local_key"
                       class="inline-flex items-center gap-1.5 rounded-lg border border-primary-200 bg-primary-50 px-2 py-1 text-xs font-medium text-primary-700 dark:border-primary-800/60 dark:bg-primary-900/20 dark:text-primary-300"
                     >
-                      <img v-if="refAsset.url" :src="refAsset.url" alt="" class="h-5 w-5 rounded object-cover" />
+                      <img v-if="refAsset.url" :src="thumbUrlFor(refAsset.url, 'sm')" alt="" class="h-5 w-5 rounded object-cover" loading="lazy" decoding="async" />
                       <span>{{ t('admin.imageStudio.referenceBadge', { label: refAsset.label || '#' }) }}</span>
                     </span>
                   </div>
@@ -323,13 +399,14 @@
                       class="group relative overflow-hidden rounded-xl border border-gray-200 bg-gray-100 dark:border-dark-700 dark:bg-dark-900"
                     >
                       <img
-                        :src="asset.url"
+                        :src="thumbUrlFor(asset.url, 'md')"
                         :alt="turn.prompt"
                         loading="lazy"
+                        decoding="async"
                         class="block h-auto w-full cursor-zoom-in transition-transform duration-200 group-hover:scale-[1.01]"
                         @click="openLightboxFromTurn(turn, asset)"
                       />
-                      <div class="absolute inset-x-2 bottom-2 flex flex-wrap items-center justify-between gap-1.5 rounded-lg bg-gray-900/80 p-1.5 opacity-0 backdrop-blur-sm transition-opacity duration-150 group-hover:opacity-100 focus-within:opacity-100">
+                      <div class="studio-image-actions absolute inset-x-2 bottom-2 flex flex-wrap items-center justify-between gap-1.5 rounded-lg bg-gray-900/80 p-1.5 opacity-0 backdrop-blur-sm transition-opacity duration-150 group-hover:opacity-100 focus-within:opacity-100">
                         <div class="flex items-center gap-1">
                           <button
                             type="button"
@@ -375,7 +452,7 @@
           </div>
 
           <!-- Bottom Prompt Composer -->
-          <div class="shrink-0 border-t border-gray-200 bg-white p-3 sm:px-5 sm:py-3.5 dark:border-dark-700 dark:bg-dark-800">
+          <div class="studio-composer-bar shrink-0 border-t border-gray-200 bg-white p-2.5 sm:px-5 sm:py-3.5 dark:border-dark-700 dark:bg-dark-800">
             <form
               ref="composerFormRef"
               class="mx-auto max-w-4xl rounded-xl border border-gray-200 bg-gray-50/60 p-2.5 transition-colors focus-within:border-primary-500 focus-within:bg-white dark:border-dark-600 dark:bg-dark-900/60 dark:focus-within:border-primary-500 dark:focus-within:bg-dark-800"
@@ -396,7 +473,7 @@
                   :key="rIdx"
                   class="inline-flex items-center gap-1.5 rounded-lg border border-primary-200 bg-primary-50 py-1 pl-1.5 pr-2 text-xs font-medium text-primary-700 dark:border-primary-800/60 dark:bg-primary-900/20 dark:text-primary-300"
                 >
-                  <img :src="refItem.previewUrl" alt="" class="h-6 w-6 rounded object-cover" />
+                  <img :src="thumbUrlFor(refItem.previewUrl, 'sm')" alt="" class="h-6 w-6 rounded object-cover" decoding="async" />
                   <span class="max-w-[120px] truncate">{{ refItem.label }}</span>
                   <button
                     v-if="!isPendingRefPreset(refItem)"
@@ -424,7 +501,7 @@
                 id="studioPromptInput"
                 ref="promptInputRef"
                 v-model="promptText"
-                class="studio-prompt-textarea w-full resize-none border-0 bg-transparent px-1 py-1 text-sm text-gray-900 placeholder:text-gray-400 focus:outline-none dark:text-gray-100 dark:placeholder:text-dark-400"
+                class="studio-prompt-textarea w-full resize-none border-0 bg-transparent px-1 py-1 text-base text-gray-900 placeholder:text-gray-400 focus:outline-none dark:text-gray-100 dark:placeholder:text-dark-400 sm:text-sm"
                 :placeholder="t('admin.imageStudio.promptPlaceholder')"
                 @compositionend="handleCompositionEnd"
                 @keydown="handlePromptKeydown"
@@ -432,7 +509,7 @@
               ></textarea>
 
               <div class="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-gray-200/80 pt-2 dark:border-dark-700">
-                <div class="flex flex-wrap items-center gap-2">
+                <div class="flex flex-wrap items-center gap-1.5 sm:gap-2">
                   <input
                     ref="fileInputRef"
                     type="file"
@@ -474,7 +551,7 @@
                   </span>
                 </div>
 
-                <div class="flex items-center gap-2">
+                <div class="ml-auto flex items-center gap-2">
                   <button
                     type="submit"
                     class="btn btn-primary btn-sm px-4 py-2"
@@ -489,8 +566,34 @@
         </template>
       </section>
 
-      <!-- Right Pane: Routing & Model Parameters -->
-      <aside class="flex w-full shrink-0 flex-col gap-4 overflow-y-auto border-t border-gray-200 bg-white p-4 dark:border-dark-700 dark:bg-dark-900/60 lg:w-80 lg:border-l lg:border-t-0">
+      <!-- Right Pane: Routing & Model Parameters (Drawer on < lg, Sidebar on lg+) -->
+      <aside
+        id="studioParamsDrawer"
+        :role="!isDesktopLayout && mobileDrawer === 'params' ? 'dialog' : undefined"
+        :aria-modal="!isDesktopLayout && mobileDrawer === 'params' ? 'true' : undefined"
+        :aria-label="!isDesktopLayout ? t('admin.imageStudio.mobile.paramsTitle') : undefined"
+        class="studio-drawer-sheet flex-col gap-4 overflow-y-auto border-gray-200 bg-white p-4 dark:border-dark-700 dark:bg-dark-900 lg:static lg:z-auto lg:flex lg:h-auto lg:w-80 lg:shrink-0 lg:border-l lg:bg-white lg:shadow-none dark:lg:bg-dark-900/60"
+        :class="
+          !isDesktopLayout && mobileDrawer === 'params'
+            ? 'fixed inset-y-0 right-0 z-50 flex h-[100svh] w-[min(22rem,88dvw)] border-l shadow-2xl'
+            : 'hidden'
+        "
+      >
+        <div class="flex items-center justify-between border-b border-gray-200 pb-2.5 dark:border-dark-700 lg:hidden">
+          <span class="text-sm font-semibold text-gray-900 dark:text-white">
+            {{ t('admin.imageStudio.mobile.paramsTitle') }}
+          </span>
+          <button
+            ref="paramsDrawerCloseRef"
+            type="button"
+            class="studio-touch-target inline-flex items-center justify-center rounded-lg p-1.5 text-gray-500 hover:bg-gray-100 hover:text-gray-800 dark:text-dark-300 dark:hover:bg-dark-700"
+            :aria-label="t('admin.imageStudio.mobile.closeDrawer')"
+            @click="closeMobileDrawer"
+          >
+            <Icon name="x" size="sm" />
+          </button>
+        </div>
+
         <div>
           <div class="mb-1.5 text-xs font-semibold text-gray-700 dark:text-gray-300">
             {{ t('admin.imageStudio.routing.title') }}
@@ -519,7 +622,7 @@
           <label for="studioGroupSelect" class="mb-1.5 block text-xs font-semibold text-gray-700 dark:text-gray-300">
             {{ t('admin.imageStudio.routing.selectGroup') }}
           </label>
-          <select id="studioGroupSelect" v-model="selectedGroupId" class="input py-2 text-xs" @change="syncModelForTarget">
+          <select id="studioGroupSelect" v-model="selectedGroupId" class="input py-2 text-base sm:text-xs" @change="syncModelForTarget">
             <option v-for="g in catalog.groups" :key="g.id" :value="g.id">
               {{ g.name }} ({{ g.platform }} · {{ t('admin.imageStudio.routing.accountCount', { count: g.account_count }) }})
             </option>
@@ -533,7 +636,7 @@
           <label for="studioAccountSelect" class="mb-1.5 block text-xs font-semibold text-gray-700 dark:text-gray-300">
             {{ t('admin.imageStudio.routing.selectAccount') }}
           </label>
-          <select id="studioAccountSelect" v-model="selectedAccountId" class="input py-2 text-xs" @change="syncModelForTarget">
+          <select id="studioAccountSelect" v-model="selectedAccountId" class="input py-2 text-base sm:text-xs" @change="syncModelForTarget">
             <option v-for="a in catalog.accounts" :key="a.id" :value="a.id">
               {{ a.name }} ({{ a.platform }} / {{ a.type }})
             </option>
@@ -550,13 +653,13 @@
             </label>
             <span v-if="currentPlatformLabel" class="badge badge-gray">{{ currentPlatformLabel }}</span>
           </div>
-          <select id="studioModelSelect" v-model="selectedModel" class="input py-2 text-xs">
+          <select id="studioModelSelect" v-model="selectedModel" class="input py-2 text-base sm:text-xs">
             <option v-for="m in availableModels" :key="m" :value="m">{{ m }}</option>
           </select>
           <input
             v-model="customModel"
             type="text"
-            class="input py-2 text-xs"
+            class="input py-2 text-base sm:text-xs"
             :placeholder="t('admin.imageStudio.routing.customModelPlaceholder')"
           />
         </div>
@@ -564,7 +667,7 @@
         <div>
           <div class="mb-1.5 flex items-center justify-between text-xs font-semibold text-gray-700 dark:text-gray-300">
             <span>{{ t('admin.imageStudio.routing.aspectRatio') }}</span>
-            <span class="font-normal text-gray-500 dark:text-dark-400">{{ aspectRatio }}</span>
+            <span class="font-normal text-gray-500 dark:text-dark-400">{{ aspectRatioLabel }}</span>
           </div>
           <div class="grid grid-cols-3 gap-1.5">
             <button
@@ -577,10 +680,15 @@
                   ? 'border-primary-500 bg-primary-50 text-primary-700 dark:bg-primary-900/20 dark:text-primary-300'
                   : 'border-gray-200 bg-gray-50 text-gray-600 hover:bg-gray-100 dark:border-dark-700 dark:bg-dark-800 dark:text-gray-300 dark:hover:bg-dark-700'
               "
+              :aria-pressed="aspectRatio === r.value"
               @click="aspectRatio = r.value"
             >
-              <span class="rounded-[2px] border border-current opacity-80" :style="{ width: `${r.w}px`, height: `${r.h}px` }"></span>
-              <span>{{ r.value }}</span>
+              <span
+                class="rounded-[2px] border border-current opacity-80"
+                :class="r.value === 'auto' ? 'border-dashed' : ''"
+                :style="{ width: `${r.w}px`, height: `${r.h}px` }"
+              ></span>
+              <span>{{ r.value === 'auto' ? t('admin.imageStudio.qualityOptions.auto') : r.value }}</span>
             </button>
           </div>
         </div>
@@ -699,7 +807,7 @@
                 @click="togglePresetRef(preset)"
               >
                 <div class="aspect-square overflow-hidden bg-gray-100 dark:bg-dark-800">
-                  <img :src="preset.url" :alt="preset.name" loading="lazy" class="h-full w-full object-cover" />
+                  <img :src="thumbUrlFor(preset.url, 'sm')" :alt="preset.name" loading="lazy" decoding="async" class="h-full w-full object-cover" />
                 </div>
                 <span
                   v-if="isPresetSelected(preset)"
@@ -727,12 +835,12 @@
       ref="lightboxDialogRef"
       v-bind="{ closedby: 'any' }"
       :aria-label="t('admin.imageStudio.lightbox.title')"
-      class="studio-lightbox m-auto w-[min(980px,94vw)] max-h-[90dvh] overflow-hidden rounded-2xl border border-gray-200 bg-white p-0 text-gray-900 shadow-2xl backdrop:bg-black/60 backdrop:backdrop-blur-xs dark:border-dark-700 dark:bg-dark-800 dark:text-gray-100"
+      class="studio-lightbox m-auto w-[min(980px,94vw)] max-h-[90dvh] overflow-y-auto rounded-2xl border border-gray-200 bg-white p-0 text-gray-900 shadow-2xl backdrop:bg-black/60 backdrop:backdrop-blur-xs dark:border-dark-700 dark:bg-dark-800 dark:text-gray-100 md:overflow-hidden"
       @click="handleLightboxBackdropClick"
     >
-      <div v-if="lightboxData" class="grid max-h-[90dvh] grid-cols-1 md:grid-cols-[minmax(0,1fr)_288px]">
-        <div class="flex min-h-[340px] items-center justify-center bg-gray-950 p-4">
-          <img :src="lightboxData.asset.url" :alt="lightboxData.prompt" class="max-h-[78dvh] max-w-full rounded-lg object-contain" />
+      <div v-if="lightboxData" class="grid grid-cols-1 md:max-h-[90dvh] md:grid-cols-[minmax(0,1fr)_288px]">
+        <div class="flex min-h-[200px] items-center justify-center bg-gray-950 p-3 sm:p-4 md:min-h-[340px]">
+          <img :src="lightboxData.asset.url" :alt="lightboxData.prompt" class="max-h-[48dvh] max-w-full rounded-lg object-contain md:max-h-[78dvh]" />
         </div>
         <div class="flex flex-col gap-3 overflow-y-auto border-t border-gray-200 p-4 dark:border-dark-700 md:border-l md:border-t-0">
           <div class="flex items-center justify-between gap-2">
@@ -899,9 +1007,9 @@
                 class="group relative aspect-square overflow-hidden bg-gray-100 dark:bg-dark-800"
                 @click="togglePresetRef(preset)"
               >
-                <img :src="preset.url" :alt="preset.name" loading="lazy" class="h-full w-full object-cover transition-transform duration-150 group-hover:scale-[1.02]" />
+                <img :src="thumbUrlFor(preset.url, 'sm')" :alt="preset.name" loading="lazy" decoding="async" class="h-full w-full object-cover transition-transform duration-150 group-hover:scale-[1.02]" />
                 <span
-                  class="absolute right-1.5 top-1.5 inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium shadow-sm"
+                  class="studio-preset-badge absolute right-1.5 top-1.5 inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium shadow-sm"
                   :class="
                     isPresetSelected(preset)
                       ? 'bg-primary-600 text-white'
@@ -1074,6 +1182,47 @@ const presetDialogRef = ref<HTMLDialogElement | null>(null)
 const lightboxData = ref<LightboxState | null>(null)
 let presetPressedOutside = false
 
+const isDesktopLayout = ref(typeof window !== 'undefined' && typeof window.matchMedia === 'function' ? window.matchMedia('(min-width: 1024px)').matches : true)
+const mobileDrawer = ref<'sessions' | 'params' | null>(null)
+const sessionsDrawerTriggerRef = ref<HTMLButtonElement | null>(null)
+const paramsDrawerTriggerRef = ref<HTMLButtonElement | null>(null)
+const sessionsDrawerCloseRef = ref<HTMLButtonElement | null>(null)
+const paramsDrawerCloseRef = ref<HTMLButtonElement | null>(null)
+let desktopMediaQuery: MediaQueryList | null = null
+
+function openMobileDrawer(drawer: 'sessions' | 'params') {
+  if (isDesktopLayout.value) return
+  mobileDrawer.value = drawer
+  void nextTick(() => {
+    const closeBtn = drawer === 'sessions' ? sessionsDrawerCloseRef.value : paramsDrawerCloseRef.value
+    closeBtn?.focus({ preventScroll: true })
+  })
+}
+
+function closeMobileDrawer() {
+  const prev = mobileDrawer.value
+  if (!prev) return
+  mobileDrawer.value = null
+  void nextTick(() => {
+    const trigger = prev === 'sessions' ? sessionsDrawerTriggerRef.value : paramsDrawerTriggerRef.value
+    trigger?.focus({ preventScroll: true })
+  })
+}
+
+function handleDesktopMediaChange(event: MediaQueryListEvent) {
+  isDesktopLayout.value = event.matches
+  if (event.matches && mobileDrawer.value !== null) {
+    mobileDrawer.value = null
+  }
+}
+
+function handleGlobalKeydown(event: KeyboardEvent) {
+  if (event.key === 'Escape' && !isDesktopLayout.value && mobileDrawer.value !== null) {
+    event.preventDefault()
+    closeMobileDrawer()
+  }
+}
+
 const POLL_INTERVAL_MS = 2000
 const clockNow = ref(Date.now())
 const localTurnStartedAt = new Map<number, number>()
@@ -1095,13 +1244,20 @@ const selectedPresetCount = computed(() =>
 )
 
 const aspectRatioOptions = [
+  { value: 'auto', w: 14, h: 14 },
   { value: '1:1', w: 13, h: 13 },
   { value: '16:9', w: 18, h: 10 },
   { value: '9:16', w: 10, h: 18 },
   { value: '4:3', w: 16, h: 12 },
   { value: '3:4', w: 12, h: 16 },
+  { value: '3:2', w: 17, h: 11 },
+  { value: '2:3', w: 11, h: 17 },
   { value: '21:9', w: 20, h: 9 }
 ]
+
+const aspectRatioLabel = computed(() =>
+  aspectRatio.value === 'auto' ? t('admin.imageStudio.qualityOptions.auto') : aspectRatio.value
+)
 
 const currentGroup = computed(() => catalog.value.groups.find((g) => g.id === selectedGroupId.value) ?? null)
 const currentAccount = computed(() => catalog.value.accounts.find((a) => a.id === selectedAccountId.value) ?? null)
@@ -1206,6 +1362,9 @@ async function loadInitialData() {
 async function selectSession(id: number) {
   const seq = ++sessionLoadSeq
   activeView.value = 'chat'
+  if (mobileDrawer.value === 'sessions') {
+    mobileDrawer.value = null
+  }
   loadingSession.value = true
   try {
     const detail = await imageStudioAPI.getSessionDetail(id)
@@ -1251,6 +1410,9 @@ function applySessionSettings(sess: ImageStudioSession) {
 async function handleCreateNewSession() {
   sessionLoadSeq++
   activeView.value = 'chat'
+  if (mobileDrawer.value === 'sessions') {
+    mobileDrawer.value = null
+  }
   activeSession.value = null
   activeTurns.value = []
   pendingRefs.value = []
@@ -1260,6 +1422,9 @@ async function handleCreateNewSession() {
 
 async function switchView(view: 'chat' | 'gallery') {
   activeView.value = view
+  if (mobileDrawer.value === 'sessions') {
+    mobileDrawer.value = null
+  }
   if (view === 'gallery') {
     await loadGallery()
   }
@@ -1860,7 +2025,7 @@ function openLightboxFromTurn(turn: ImageStudioTurn, asset: ImageStudioAsset) {
     spec: `${turn.aspect_ratio} · ${turn.image_size}`,
     latencyMs: turn.latency_ms
   }
-  lightboxDialogRef.value?.showModal()
+  lightboxDialogRef.value?.showModal?.()
 }
 
 function openLightboxFromGallery(item: ImageStudioGalleryItem) {
@@ -1875,11 +2040,11 @@ function openLightboxFromGallery(item: ImageStudioGalleryItem) {
     spec: `${item.aspect_ratio} · ${item.image_size}`,
     latencyMs: item.latency_ms
   }
-  lightboxDialogRef.value?.showModal()
+  lightboxDialogRef.value?.showModal?.()
 }
 
 function closeLightbox() {
-  lightboxDialogRef.value?.close()
+  lightboxDialogRef.value?.close?.()
 }
 
 function handleLightboxBackdropClick(event: MouseEvent) {
@@ -1910,6 +2075,11 @@ async function editFromLightbox() {
 async function jumpToEditFromGallery(item: ImageStudioGalleryItem) {
   await selectSession(item.session_id)
   addAssetToPendingRefs(item.asset)
+}
+
+function thumbUrlFor(url: string, size: 'sm' | 'md' = 'md') {
+  if (!url || !url.includes('/api/v1/image-studio-assets')) return url
+  return url.includes('?') ? `${url}&thumb=${size}` : `${url}?thumb=${size}`
 }
 
 function downloadUrlFor(url: string) {
@@ -1944,12 +2114,20 @@ async function scrollStageToBottom() {
 
 onMounted(() => {
   isUnmounted = false
+  if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+    desktopMediaQuery = window.matchMedia('(min-width: 1024px)')
+    isDesktopLayout.value = desktopMediaQuery.matches
+    desktopMediaQuery.addEventListener?.('change', handleDesktopMediaChange)
+  }
+  document.addEventListener('keydown', handleGlobalKeydown)
   document.addEventListener('visibilitychange', handleVisibilityChange)
   void loadInitialData()
 })
 
 onUnmounted(() => {
   isUnmounted = true
+  desktopMediaQuery?.removeEventListener?.('change', handleDesktopMediaChange)
+  document.removeEventListener('keydown', handleGlobalKeydown)
   document.removeEventListener('visibilitychange', handleVisibilityChange)
   if (pollTimer) clearTimeout(pollTimer)
   if (elapsedTimer) clearInterval(elapsedTimer)
@@ -1965,6 +2143,39 @@ onUnmounted(() => {
   width: 100%;
   min-block-size: 2.5lh;
   max-block-size: 8lh;
+}
+
+.studio-composer-bar {
+  padding-bottom: max(0.75rem, env(safe-area-inset-bottom, 0px));
+}
+
+.studio-drawer-sheet {
+  overscroll-behavior: contain;
+}
+
+.studio-touch-target {
+  min-block-size: 24px;
+  min-inline-size: 24px;
+}
+
+@media (pointer: coarse) {
+  .studio-touch-target {
+    min-block-size: 44px;
+    min-inline-size: 44px;
+  }
+}
+
+@media (hover: none), (pointer: coarse) {
+  .studio-image-actions {
+    position: static;
+    opacity: 1;
+    border-radius: 0;
+    background: rgb(17 24 39 / 0.92);
+  }
+
+  .studio-preset-badge {
+    opacity: 1;
+  }
 }
 
 dialog:modal {
