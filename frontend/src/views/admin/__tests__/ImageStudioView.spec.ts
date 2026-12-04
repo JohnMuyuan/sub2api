@@ -275,14 +275,12 @@ describe('ImageStudioView', () => {
     })
     expect(wrapper.text()).toContain('任务已在服务端后台运行')
 
-    vi.mocked(imageStudioAPI.getSessionDetail).mockResolvedValueOnce({
-      session: { ...baseSession, running_count: 0 },
-      turns: [completedTurn]
-    })
+    vi.mocked(imageStudioAPI.getTurn).mockResolvedValueOnce(completedTurn)
 
     await vi.advanceTimersByTimeAsync(2000)
     await flushPromises()
 
+    expect(imageStudioAPI.getTurn).toHaveBeenCalledWith(102)
     expect(wrapper.text()).toContain('已加上灯笼')
 
     const secondRunningTurn = { ...runningTurn, id: 103, prompt: '改成清晨光线' }

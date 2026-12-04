@@ -25,6 +25,13 @@ export default {
     deleteSession: 'Delete Session',
     confirmDeleteSession: 'Delete this session and its stored images?',
     deleteTurn: 'Delete Turn',
+    confirmDeleteTurn: 'Delete this generation turn and its images?',
+    reusePromptAndRefs: 'Reuse Prompt & Refs',
+    retryTurn: 'Retry Turn',
+    loadMore: 'Load More',
+    loadingMore: 'Loading...',
+    emptySearchSessions: 'No matching sessions',
+    imageLoadFailed: 'Image failed to load',
     emptySessionTitle: 'Start Generating or Editing',
     emptySessionDesc: 'Describe the image below to generate, then follow up in natural language for multi-turn edits or attach reference images.',
     emptyGalleryTitle: 'No Generated Images Yet',
@@ -93,6 +100,9 @@ export default {
       spec: 'Specs',
       latency: 'Latency',
       revisedPrompt: 'Model Notes',
+      copyRevisedPrompt: 'Copy Notes',
+      prevImage: 'Previous image',
+      nextImage: 'Next image',
       editFromThis: 'Continue Editing from Image'
     },
     presets: {
@@ -125,7 +135,12 @@ export default {
       generated: 'Image generation completed',
       presetSaved: 'Saved to preset references',
       presetRenamed: 'Preset renamed',
-      presetDeleted: 'Preset deleted'
+      presetDeleted: 'Preset deleted',
+      fileTooLarge: '"{name}" exceeds the 20 MB limit and was skipped',
+      unsupportedFileType: '"{name}" is not a supported image file and was skipped',
+      maxRefsReached: 'Up to {max} reference images can be attached at once',
+      fileReadFailed: 'Failed to read image "{name}"',
+      reusedTurn: 'Loaded prompt and reference images into composer'
     }
   }
 }

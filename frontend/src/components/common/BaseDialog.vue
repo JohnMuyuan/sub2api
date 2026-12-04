@@ -22,16 +22,17 @@
             </h3>
             <button
               v-if="showCloseButton"
+              type="button"
               @click="emit('close')"
-              class="-mr-2 rounded-xl p-2 text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-500/30 focus-visible:ring-offset-2 dark:text-dark-500 dark:hover:bg-dark-700 dark:hover:text-dark-300 dark:focus-visible:ring-offset-dark-900"
-              aria-label="Close modal"
+              class="-mr-2 rounded-xl p-2 text-gray-500 transition-colors hover:bg-gray-100 hover:text-gray-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-500/30 focus-visible:ring-offset-2 dark:text-dark-400 dark:hover:bg-dark-700 dark:hover:text-dark-200 dark:focus-visible:ring-offset-dark-900"
+              :aria-label="closeButtonLabel"
             >
               <Icon name="x" size="md" />
             </button>
           </div>
 
           <!-- Body -->
-          <div ref="modalBodyRef" class="modal-body" :class="bodyClass">
+          <div ref="modalBodyRef" class="modal-body overscroll-contain" :class="bodyClass">
             <slot></slot>
           </div>
 
@@ -52,7 +53,19 @@ const openDialogs = new Set<string>()
 
 <script setup lang="ts">
 import { computed, watch, onMounted, onUnmounted, ref, nextTick } from 'vue'
+import { useI18n } from 'vue-i18n'
 import Icon from '@/components/icons/Icon.vue'
+
+let i18nT: ((key: string) => string) | null = null
+try {
+  i18nT = useI18n().t
+} catch {
+  i18nT = null
+}
+const closeButtonLabel = computed(() => (i18nT ? i18nT('common.close') : 'Close modal'))
+
+const FOCUSABLE_SELECTOR =
+  'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
 
 // 生成唯一ID以避免多个对话框时ID冲突
 const dialogId = `modal-title-${++dialogIdCounter}`
@@ -136,9 +149,29 @@ const handleClose = () => {
   }
 }
 
-const handleEscape = (event: KeyboardEvent) => {
-  if (props.show && props.closeOnEscape && event.key === 'Escape' && [...openDialogs].pop() === dialogId) {
+const handleKeydown = (event: KeyboardEvent) => {
+  if (!props.show || [...openDialogs].pop() !== dialogId) return
+  if (event.key === 'Escape' && props.closeOnEscape) {
     emit('close')
+    return
+  }
+  if (event.key === 'Tab' && dialogRef.value) {
+    const focusables = Array.from(dialogRef.value.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
+      (el) => el.offsetParent !== null || el === document.activeElement
+    )
+    if (focusables.length === 0) return
+    const first = focusables[0]
+    const last = focusables[focusables.length - 1]
+    const active = document.activeElement as HTMLElement | null
+    if (event.shiftKey) {
+      if (!active || active === first || !dialogRef.value.contains(active)) {
+        event.preventDefault()
+        last.focus()
+      }
+    } else if (!active || active === last || !dialogRef.value.contains(active)) {
+      event.preventDefault()
+      first.focus()
+    }
   }
 }
 
@@ -182,11 +215,11 @@ watch(
 )
 
 onMounted(() => {
-  document.addEventListener('keydown', handleEscape)
+  document.addEventListener('keydown', handleKeydown)
 })
 
 onUnmounted(() => {
-  document.removeEventListener('keydown', handleEscape)
+  document.removeEventListener('keydown', handleKeydown)
   // 确保组件卸载时移除滚动锁定
   updateScrollLock(false)
 })

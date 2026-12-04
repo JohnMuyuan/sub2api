@@ -27,14 +27,14 @@
               :options="platformFilterOptions"
               :placeholder="t('admin.groups.allPlatforms')"
               class="w-44"
-              @change="loadGroups"
+              @change="handleFilterChange"
             />
             <Select
               v-model="filters.status"
               :options="statusOptions"
               :placeholder="t('admin.groups.allStatus')"
               class="w-40"
-              @change="loadGroups"
+              @change="handleFilterChange"
             />
             <Select
               v-if="!authStore.isSimpleMode"
@@ -42,7 +42,7 @@
               :options="exclusiveOptions"
               :placeholder="t('admin.groups.allGroups')"
               class="w-44"
-              @change="loadGroups"
+              @change="handleFilterChange"
             />
           </div>
 
@@ -51,10 +51,12 @@
             class="flex w-full flex-shrink-0 flex-wrap items-center justify-end gap-3 lg:w-auto"
           >
             <button
+              type="button"
               @click="loadGroups"
               :disabled="loading"
               class="btn btn-secondary"
               :title="t('common.refresh')"
+              :aria-label="t('common.refresh')"
             >
               <Icon
                 name="refresh"
@@ -64,9 +66,13 @@
             </button>
             <div class="relative" ref="columnDropdownRef">
               <button
+                type="button"
                 @click="showColumnDropdown = !showColumnDropdown"
                 class="btn btn-secondary"
                 :title="t('admin.groups.columnSettings')"
+                :aria-label="t('admin.groups.columnSettings')"
+                :aria-expanded="showColumnDropdown"
+                aria-haspopup="menu"
               >
                 <Icon name="grid" size="md" class="mr-2" />
                 <span class="hidden md:inline">{{
@@ -75,11 +81,15 @@
               </button>
               <div
                 v-if="showColumnDropdown"
+                role="menu"
                 class="absolute right-0 top-full z-50 mt-1 max-h-80 w-48 overflow-y-auto rounded-lg border border-gray-200 bg-white py-1 shadow-lg dark:border-dark-600 dark:bg-dark-800"
               >
                 <button
                   v-for="col in toggleableColumns"
                   :key="col.key"
+                  type="button"
+                  role="menuitemcheckbox"
+                  :aria-checked="isColumnVisible(col.key)"
                   @click="toggleColumn(col.key)"
                   class="flex w-full items-center justify-between px-4 py-2 text-left text-sm text-gray-700 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-dark-700"
                 >
@@ -428,7 +438,7 @@
           </template>
 
           <template #cell-actions="{ row }">
-            <div class="flex items-center gap-1">
+            <div class="flex flex-wrap items-center gap-1">
               <button
                 @click="handleEdit(row)"
                 class="flex flex-col items-center gap-0.5 rounded-lg p-1.5 text-gray-500 transition-colors hover:bg-gray-100 hover:text-primary-600 dark:hover:bg-dark-700 dark:hover:text-primary-400"
@@ -4679,12 +4689,16 @@ const fallbackGroupOptionsForEdit = computed(() => {
   return options;
 });
 
+const referenceGroupsPool = computed(() =>
+  allGroupsCache.value.length > 0 ? allGroupsCache.value : groups.value,
+);
+
 // 无效请求兜底分组选项（创建时）- 仅包含 anthropic 平台、非订阅且未配置兜底的分组
 const invalidRequestFallbackOptions = computed(() => {
   const options: { value: number | null; label: string }[] = [
     { value: null, label: t("admin.groups.invalidRequestFallback.noFallback") },
   ];
-  const eligibleGroups = groups.value.filter(
+  const eligibleGroups = referenceGroupsPool.value.filter(
     (g) =>
       g.platform === "anthropic" &&
       g.status === "active" &&
@@ -4703,7 +4717,7 @@ const invalidRequestFallbackOptionsForEdit = computed(() => {
     { value: null, label: t("admin.groups.invalidRequestFallback.noFallback") },
   ];
   const currentId = editingGroup.value?.id;
-  const eligibleGroups = groups.value.filter(
+  const eligibleGroups = referenceGroupsPool.value.filter(
     (g) =>
       g.platform === "anthropic" &&
       g.status === "active" &&
@@ -4728,7 +4742,7 @@ const copyAccountsGroupLabel = (g: AdminGroup) => {
 
 // 复制账号的源分组选项（创建时）- 相同平台；composite 分组可汇总各平台账号
 const copyAccountsGroupOptions = computed(() => {
-  const eligibleGroups = groups.value.filter(
+  const eligibleGroups = referenceGroupsPool.value.filter(
     (g) =>
       canCopyAccountsFromGroup(createForm.platform, g.platform) &&
       (g.account_count || 0) > 0,
@@ -4742,7 +4756,7 @@ const copyAccountsGroupOptions = computed(() => {
 // 复制账号的源分组选项（编辑时）- 相同平台；composite 分组可汇总各平台账号，排除自身
 const copyAccountsGroupOptionsForEdit = computed(() => {
   const currentId = editingGroup.value?.id;
-  const eligibleGroups = groups.value.filter(
+  const eligibleGroups = referenceGroupsPool.value.filter(
     (g) =>
       canCopyAccountsFromGroup(editForm.platform, g.platform) &&
       (g.account_count || 0) > 0 &&
@@ -4755,6 +4769,19 @@ const copyAccountsGroupOptionsForEdit = computed(() => {
 });
 
 const groups = ref<AdminGroup[]>([]);
+const allGroupsCache = ref<AdminGroup[]>([]);
+let allGroupsFetchSeq = 0;
+const refreshAllGroupsCache = async () => {
+  const seq = ++allGroupsFetchSeq;
+  try {
+    const all = await adminAPI.groups.getAll();
+    if (seq === allGroupsFetchSeq && Array.isArray(all) && all.length > 0) {
+      allGroupsCache.value = all;
+    }
+  } catch {
+    // Fallback cleanly to current page groups.
+  }
+};
 const loading = ref(false);
 type GroupUsageSummary = {
   today_cost: number;
@@ -5578,6 +5605,11 @@ const cancelUnsupportedLive = () => {
   pendingLiveForm.value = null;
 };
 
+const handleFilterChange = () => {
+  pagination.page = 1;
+  loadGroups();
+};
+
 const loadGroups = async () => {
   if (abortController) {
     abortController.abort();
@@ -6062,7 +6094,12 @@ const handleCreateGroup = async () => {
   }
 };
 
+let editOpenSeq = 0;
 const handleEdit = async (group: AdminGroup) => {
+  const openSeq = ++editOpenSeq;
+  if (allGroupsCache.value.length === 0) {
+    void refreshAllGroupsCache();
+  }
   editingGroup.value = group;
   editForm.name = group.name;
   editForm.description = group.description || "";
@@ -6174,28 +6211,31 @@ const handleEdit = async (group: AdminGroup) => {
     fallback_to_scheduler: savedCodexManifestConfig.fallback_to_scheduler ?? false,
   };
   editCodexManifestAccountNames.value = {};
-  for (const id of editCodexManifestConfig.value.account_ids) {
-    adminAPI.accounts
-      .getById(id)
-      .then((account) => {
-        editCodexManifestAccountNames.value = {
-          ...editCodexManifestAccountNames.value,
-          [id]: account.name,
-        };
-      })
-      .catch(() => {
-        // 无法解析名称时由组件回退展示 #<id>，提示管理员清理脏 ID。
-      });
-  }
-  // 加载模型路由规则（异步加载账号名称）
-  editModelRoutingRules.value = await convertApiFormatToRoutingRules(
-    group.model_routing,
-  );
+  const manifestAccountIds = [...editCodexManifestConfig.value.account_ids];
   loadModelAllowlistCandidates("edit", group.id, group.platform);
+  const [routingRules, manifestEntries] = await Promise.all([
+    convertApiFormatToRoutingRules(group.model_routing),
+    Promise.all(
+      manifestAccountIds.map((id) =>
+        adminAPI.accounts
+          .getById(id)
+          .then((account) => [id, account.name] as const)
+          .catch(() => null),
+      ),
+    ),
+  ]);
+  if (openSeq !== editOpenSeq) return;
+  editModelRoutingRules.value = routingRules;
+  const resolvedNames: Record<number, string> = {};
+  for (const entry of manifestEntries) {
+    if (entry) resolvedNames[entry[0]] = entry[1];
+  }
+  editCodexManifestAccountNames.value = resolvedNames;
   showEditModal.value = true;
 };
 
 const closeEditModal = () => {
+  editOpenSeq++;
   editModelRoutingRules.value.forEach((rule) => {
     accountSearchRunner.clearKey(getEditRuleSearchKey(rule));
   });
@@ -6517,8 +6557,9 @@ const openBulkEditModal = (section: "models" | "accounts") => {
   showBulkEditModal.value = true;
 };
 
-const handleBulkEditSuccess = () => {
-  selectedGroupIds.value = [];
+const handleBulkEditSuccess = (failedIds?: number[]) => {
+  selectedGroupIds.value = Array.isArray(failedIds) && failedIds.length > 0 ? failedIds : [];
+  void refreshAllGroupsCache();
   loadGroups();
 };
 
@@ -6891,22 +6932,6 @@ watch(
   },
 );
 
-watch(
-  () => editForm.platform,
-  (newVal) => {
-    if (!['anthropic', 'antigravity'].includes(newVal)) {
-      editForm.fallback_group_id_on_invalid_request = null
-    }
-    if (!supportsMessagesDispatchPlatform(newVal)) {
-      editForm.allow_messages_dispatch = false
-      editForm.default_mapped_model = ''
-    }
-    if (!supportsLivePlatform(newVal)) {
-      editForm.allow_live = false
-    }
-  }
-)
-
 // 点击外部关闭账号搜索下拉框
 const handleClickOutside = (event: MouseEvent) => {
   const target = event.target as HTMLElement;
@@ -6917,6 +6942,12 @@ const handleClickOutside = (event: MouseEvent) => {
     });
   }
   if (columnDropdownRef.value && !columnDropdownRef.value.contains(target)) {
+    showColumnDropdown.value = false;
+  }
+};
+
+const handleDocumentKeydown = (event: KeyboardEvent) => {
+  if (event.key === "Escape" && showColumnDropdown.value) {
     showColumnDropdown.value = false;
   }
 };
@@ -6972,10 +7003,14 @@ onMounted(() => {
     loadModelAllowlistCandidates("create", 0, createForm.platform);
   }
   document.addEventListener("click", handleClickOutside);
+  document.addEventListener("keydown", handleDocumentKeydown);
 });
 
 onUnmounted(() => {
+  clearTimeout(searchTimeout);
+  abortController?.abort();
   document.removeEventListener("click", handleClickOutside);
+  document.removeEventListener("keydown", handleDocumentKeydown);
   accountSearchRunner.clearAll();
   clearAllAccountSearchState();
 });

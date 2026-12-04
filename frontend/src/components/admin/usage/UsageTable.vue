@@ -16,16 +16,15 @@
         {{ ipGeoBatchLoading ? t('usage.ipGeo.batchFetching') : t('usage.ipGeo.batchFetch') }}
       </button>
     </div>
-    <div class="overflow-auto">
-      <DataTable
-        :columns="columns"
-        :data="data"
-        :loading="loading"
-        :server-side-sort="serverSideSort"
-        :default-sort-key="defaultSortKey"
-        :default-sort-order="defaultSortOrder"
-        @sort="(key, order) => $emit('sort', key, order)"
-      >
+    <DataTable
+      :columns="columns"
+      :data="data"
+      :loading="loading"
+      :server-side-sort="serverSideSort"
+      :default-sort-key="defaultSortKey"
+      :default-sort-order="defaultSortOrder"
+      @sort="(key, order) => $emit('sort', key, order)"
+    >
         <template #cell-user="{ row }">
           <div class="text-sm">
             <span v-if="observerMode" class="font-medium text-gray-900 dark:text-white">{{ row.user?.email || "-" }}</span>
@@ -302,15 +301,16 @@
             </span>
             <button
               type="button"
-              class="shrink-0 rounded p-0.5 text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-600 dark:hover:bg-dark-700 dark:hover:text-gray-300"
-              :class="copiedRequestId === row.request_id ? 'text-green-500 hover:text-green-500' : ''"
+              class="inline-flex min-h-6 min-w-6 shrink-0 items-center justify-center rounded p-0.5 text-gray-500 transition-colors hover:bg-gray-100 hover:text-gray-700 dark:text-gray-400 dark:hover:bg-dark-700 dark:hover:text-gray-200"
+              :class="copiedRequestId === row.request_id ? 'text-green-600 hover:text-green-600 dark:text-green-400' : ''"
               :title="copiedRequestId === row.request_id ? t('keys.copied') : t('keys.copyToClipboard')"
+              :aria-label="copiedRequestId === row.request_id ? t('keys.copied') : t('keys.copyToClipboard')"
               @click="copyRequestId(row.request_id)"
             >
               <Icon :name="copiedRequestId === row.request_id ? 'check' : 'copy'" size="sm" class="h-3.5 w-3.5" />
             </button>
           </div>
-          <span v-else class="text-sm text-gray-400 dark:text-gray-500">-</span>
+          <span v-else class="text-sm text-gray-500 dark:text-gray-400">-</span>
         </template>
 
         <template #cell-upstream_request_id="{ row }">
@@ -320,20 +320,21 @@
             </span>
             <button
               type="button"
-              class="shrink-0 rounded p-0.5 text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-600 dark:hover:bg-dark-700 dark:hover:text-gray-300"
-              :class="copiedRequestId === row.upstream_request_id ? 'text-green-500 hover:text-green-500' : ''"
+              class="inline-flex min-h-6 min-w-6 shrink-0 items-center justify-center rounded p-0.5 text-gray-500 transition-colors hover:bg-gray-100 hover:text-gray-700 dark:text-gray-400 dark:hover:bg-dark-700 dark:hover:text-gray-200"
+              :class="copiedRequestId === row.upstream_request_id ? 'text-green-600 hover:text-green-600 dark:text-green-400' : ''"
               :title="copiedRequestId === row.upstream_request_id ? t('keys.copied') : t('keys.copyToClipboard')"
+              :aria-label="copiedRequestId === row.upstream_request_id ? t('keys.copied') : t('keys.copyToClipboard')"
               @click="copyUpstreamRequestId(row.upstream_request_id)"
             >
               <Icon :name="copiedRequestId === row.upstream_request_id ? 'check' : 'copy'" size="sm" class="h-3.5 w-3.5" />
             </button>
           </div>
-          <span v-else class="text-sm text-gray-400 dark:text-gray-500">-</span>
+          <span v-else class="text-sm text-gray-500 dark:text-gray-400">-</span>
         </template>
 
         <template #cell-user_agent="{ row }">
           <span v-if="row.user_agent" class="text-sm text-gray-600 dark:text-gray-400 block max-w-[320px] truncate" :title="row.user_agent">{{ formatUserAgent(row.user_agent) }}</span>
-          <span v-else class="text-sm text-gray-400 dark:text-gray-500">-</span>
+          <span v-else class="text-sm text-gray-500 dark:text-gray-400">-</span>
         </template>
 
         <template #cell-ip_address="{ row }">
@@ -341,7 +342,7 @@
             <span class="text-sm font-mono text-gray-600 dark:text-gray-400">{{ row.ip_address }}</span>
             <IpGeoCell :ip="row.ip_address" />
           </div>
-          <span v-else class="text-sm text-gray-400 dark:text-gray-500">-</span>
+          <span v-else class="text-sm text-gray-500 dark:text-gray-400">-</span>
         </template>
 
         <template #cell-trace="{ row }">
@@ -349,18 +350,17 @@
             v-if="!observerMode"
             type="button"
             data-testid="usage-view-trace-btn"
-            class="inline-flex min-h-7 items-center gap-1 rounded-lg border border-gray-200 bg-white px-2 py-1 text-xs font-medium text-gray-700 transition-colors hover:border-primary-300 hover:bg-primary-50 hover:text-primary-700 dark:border-dark-600 dark:bg-dark-800 dark:text-gray-200 dark:hover:border-primary-700 dark:hover:bg-primary-900/20 dark:hover:text-primary-300"
+            class="inline-flex min-h-7 items-center gap-1 whitespace-nowrap rounded-lg border border-gray-200 bg-white px-2 py-1 text-xs font-medium text-gray-700 transition-colors hover:border-primary-300 hover:bg-primary-50 hover:text-primary-700 dark:border-dark-600 dark:bg-dark-800 dark:text-gray-200 dark:hover:border-primary-700 dark:hover:bg-primary-900/20 dark:hover:text-primary-300"
             @click="$emit('viewTrace', row.id)"
           >
             <Icon name="eye" size="xs" />
             <span>{{ t('admin.usage.viewTrace') }}</span>
           </button>
-          <span v-else class="text-sm text-gray-400 dark:text-gray-500">-</span>
+          <span v-else class="text-sm text-gray-500 dark:text-gray-400">-</span>
         </template>
 
         <template #empty><EmptyState :message="t('usage.noRecords')" /></template>
       </DataTable>
-    </div>
   </div>
 
   <!-- Token Tooltip Portal -->
@@ -596,6 +596,7 @@ import UsageApiKeyName from './UsageApiKeyName.vue'
 import { observerUsageContext } from './observerUsageContext'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
+import { useClipboard } from '@/composables/useClipboard'
 import { formatDateTime, formatReasoningEffort, reasoningEffortValuesEqual } from '@/utils/format'
 import { formatCacheTokens, formatMultiplier } from '@/utils/formatters'
 import { formatTokenPricePerMillion } from '@/utils/usagePricing'
@@ -691,9 +692,11 @@ const { t } = useI18n()
 const { width: viewportWidth } = useWindowSize()
 const isMobile = computed(() => viewportWidth.value < 768)
 const appStore = useAppStore()
+const { copyToClipboard } = useClipboard()
 const copiedRequestId = ref<string | null>(null)
-const showAccountBilling = props.showAccountBilling
-const showUpstreamEndpoint = props.showUpstreamEndpoint
+let copiedTimer: ReturnType<typeof setTimeout> | null = null
+const showAccountBilling = computed(() => props.showAccountBilling)
+const showUpstreamEndpoint = computed(() => props.showUpstreamEndpoint)
 const ipGeoBatchLoading = ref(false)
 
 // 长上下文计费 x2 徽标展示开关（公开设置，默认开启；未加载/缺失时按开启处理）
@@ -757,16 +760,14 @@ const handleBatchFetchIpGeo = async () => {
 }
 
 const copyIdentifier = async (value: string, copiedMessage: string) => {
-  try {
-    await navigator.clipboard.writeText(value)
-    copiedRequestId.value = value
-    appStore.showSuccess(copiedMessage)
-    window.setTimeout(() => {
-      if (copiedRequestId.value === value) copiedRequestId.value = null
-    }, 2000)
-  } catch {
-    appStore.showError(t('common.copyFailed'))
-  }
+  const ok = await copyToClipboard(value, copiedMessage)
+  if (!ok) return
+  copiedRequestId.value = value
+  if (copiedTimer) clearTimeout(copiedTimer)
+  copiedTimer = setTimeout(() => {
+    if (copiedRequestId.value === value) copiedRequestId.value = null
+    copiedTimer = null
+  }, 2000)
 }
 
 const copyRequestId = (requestId: string) => copyIdentifier(requestId, t('admin.usage.requestIdCopied'))
@@ -901,7 +902,13 @@ const cacheRateBarStyle = (row: AdminUsageLog): Record<string, string> | undefin
 let hideTimer: ReturnType<typeof setTimeout> | undefined
 const cancelHide = () => { clearTimeout(hideTimer) }
 const scheduleHide = (hide: () => void) => { cancelHide(); hideTimer = setTimeout(hide, 120) }
-onUnmounted(cancelHide)
+onUnmounted(() => {
+  cancelHide()
+  if (copiedTimer) {
+    clearTimeout(copiedTimer)
+    copiedTimer = null
+  }
+})
 
 const hideTooltip = () => { tooltipVisible.value = false; tooltipData.value = null }
 const hideTokenTooltip = () => { tokenTooltipVisible.value = false; tokenTooltipData.value = null }

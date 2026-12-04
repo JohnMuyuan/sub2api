@@ -45,7 +45,11 @@
 
     <div v-if="!showModeToggle || enabled" class="space-y-3">
       <!-- Multi-select Dropdown Box (matching ModelWhitelistSelector) -->
-      <div ref="dropdownContainerRef" class="relative">
+      <div
+        ref="dropdownContainerRef"
+        class="relative"
+        @keydown.escape="handleDropdownEscape"
+      >
         <div
           class="rounded-lg border border-gray-300 bg-white px-3 py-2 transition-colors focus-within:border-primary-500 dark:border-dark-500 dark:bg-dark-700"
         >
@@ -75,8 +79,8 @@
                   v-if="showOrderControls && models.length > 1"
                   type="button"
                   :disabled="index === 0"
-                  :aria-label="`Move ${model} up`"
-                  class="rounded p-0.5 text-gray-400 hover:bg-gray-200 hover:text-gray-700 disabled:opacity-30 dark:hover:bg-dark-500 dark:hover:text-gray-200"
+                  :aria-label="`${model} ↑`"
+                  class="rounded p-0.5 text-gray-500 hover:bg-gray-200 hover:text-gray-700 disabled:opacity-30 dark:text-gray-400 dark:hover:bg-dark-500 dark:hover:text-gray-200"
                   @click.stop="moveModel(index, index - 1)"
                 >
                   <Icon name="arrowUp" size="xs" />
@@ -85,17 +89,17 @@
                   v-if="showOrderControls && models.length > 1"
                   type="button"
                   :disabled="index === models.length - 1"
-                  :aria-label="`Move ${model} down`"
-                  class="rounded p-0.5 text-gray-400 hover:bg-gray-200 hover:text-gray-700 disabled:opacity-30 dark:hover:bg-dark-500 dark:hover:text-gray-200"
+                  :aria-label="`${model} ↓`"
+                  class="rounded p-0.5 text-gray-500 hover:bg-gray-200 hover:text-gray-700 disabled:opacity-30 dark:text-gray-400 dark:hover:bg-dark-500 dark:hover:text-gray-200"
                   @click.stop="moveModel(index, index + 1)"
                 >
                   <Icon name="arrowDown" size="xs" />
                 </button>
                 <button
                   type="button"
-                  :aria-label="`Remove ${model}`"
+                  :aria-label="`${t('common.delete')} ${model}`"
                   data-testid="group-allowlist-remove-chip"
-                  class="rounded-full p-0.5 text-gray-400 hover:bg-gray-200 hover:text-red-600 dark:hover:bg-dark-500 dark:hover:text-red-400"
+                  class="rounded-full p-0.5 text-gray-500 hover:bg-gray-200 hover:text-red-600 dark:text-gray-400 dark:hover:bg-dark-500 dark:hover:text-red-400"
                   @click.stop="removeModel(model)"
                 >
                   <Icon name="x" size="xs" class="h-3.5 w-3.5" :stroke-width="2" />
@@ -241,7 +245,8 @@
         <button
           type="button"
           data-testid="group-allowlist-clear-all"
-          class="rounded-lg border border-red-200 px-3 py-1.5 text-xs font-medium text-red-600 transition-colors hover:bg-red-50 dark:border-red-800 dark:text-red-400 dark:hover:bg-red-900/30"
+          :disabled="models.length === 0"
+          class="rounded-lg border border-red-200 px-3 py-1.5 text-xs font-medium text-red-600 transition-colors hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-40 dark:border-red-800 dark:text-red-400 dark:hover:bg-red-900/30"
           @click="clearAll"
         >
           {{ t('admin.groups.modelAllowlist.clearAll') }}
@@ -266,7 +271,7 @@
             :placeholder="t('admin.groups.modelAllowlist.customPlaceholder')"
             :aria-invalid="Boolean(customErrorKey)"
             @input="customErrorKey = null"
-            @keydown.enter.prevent="handleCustomEnter"
+            @keydown="handleCustomKeydown"
             @compositionstart="isComposing = true"
             @compositionend="isComposing = false"
           />
@@ -292,7 +297,7 @@ let groupAllowlistEditorSeq = 0
 </script>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import ModelIcon from '@/components/common/ModelIcon.vue'
 import Icon from '@/components/icons/Icon.vue'
@@ -339,6 +344,7 @@ const searchQuery = ref('')
 const customInput = ref('')
 const customErrorKey = ref<string | null>(null)
 const isComposing = ref(false)
+const pendingAutoFill = ref(false)
 
 const normalizedPlatforms = computed(() => {
   const raw =
@@ -395,25 +401,55 @@ const selectedLowerSet = computed(() => new Set(props.models.map((m) => m.trim()
 
 const isSelected = (model: string) => selectedLowerSet.value.has(model.trim().toLowerCase())
 
+const buildInitialCandidates = (): string[] => {
+  const seen = new Set<string>()
+  const initial: string[] = []
+  for (const raw of props.candidates) {
+    const trimmed = raw.trim()
+    if (!trimmed) continue
+    const key = trimmed.toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    initial.push(trimmed)
+  }
+  return initial
+}
+
 const setEnabled = (value: boolean) => {
   if (value === props.enabled) return
   emit('update:enabled', value)
+  if (!value) {
+    pendingAutoFill.value = false
+    return
+  }
   // 首次开启且当前列表为空时，自动填充分组候选模型，降低上手成本。
-  if (value && props.models.length === 0 && props.candidates.length > 0) {
-    const seen = new Set<string>()
-    const initial: string[] = []
-    for (const raw of props.candidates) {
-      const trimmed = raw.trim()
-      if (!trimmed) continue
-      const key = trimmed.toLowerCase()
-      if (seen.has(key)) continue
-      seen.add(key)
-      initial.push(trimmed)
-    }
-    if (initial.length > 0) {
-      emit('update:models', initial)
+  if (props.models.length === 0) {
+    if (props.candidates.length > 0) {
+      pendingAutoFill.value = false
+      const initial = buildInitialCandidates()
+      if (initial.length > 0) emit('update:models', initial)
+    } else if (props.loading) {
+      pendingAutoFill.value = true
     }
   }
+}
+
+watch(
+  () => [props.loading, props.candidates] as const,
+  ([isLoading]) => {
+    if (!isLoading && pendingAutoFill.value && props.enabled && props.models.length === 0) {
+      pendingAutoFill.value = false
+      const initial = buildInitialCandidates()
+      if (initial.length > 0) emit('update:models', initial)
+    }
+  },
+)
+
+const handleDropdownEscape = (event: KeyboardEvent) => {
+  if (!showDropdown.value) return
+  event.stopPropagation()
+  event.preventDefault()
+  closeDropdown()
 }
 
 const modeButtonClass = (active: boolean) => [
@@ -492,7 +528,7 @@ const copyModelId = async (model: string) => {
 const fillRelated = () => {
   const seen = new Set(props.models.map((m) => m.trim().toLowerCase()))
   const next = [...props.models]
-  const source = props.candidates.length > 0 ? [...props.candidates, ...platformCatalogModels.value] : platformCatalogModels.value
+  const source = props.candidates.length > 0 ? props.candidates : platformCatalogModels.value
   for (const raw of source) {
     const trimmed = raw.trim()
     if (!trimmed) continue
@@ -563,8 +599,10 @@ const addCustomEntries = () => {
   customErrorKey.value = null
 }
 
-const handleCustomEnter = (event: KeyboardEvent) => {
-  if (event.isComposing || isComposing.value) return
+const handleCustomKeydown = (event: KeyboardEvent) => {
+  if (event.key !== 'Enter') return
+  if (event.isComposing || event.keyCode === 229 || isComposing.value) return
+  event.preventDefault()
   addCustomEntries()
 }
 </script>

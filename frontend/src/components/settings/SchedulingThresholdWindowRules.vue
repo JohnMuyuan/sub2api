@@ -13,6 +13,7 @@
         <span class="text-sm font-medium text-gray-800 dark:text-gray-200">{{ windowLabel(window) }}</span>
         <select
           class="input w-auto"
+          :aria-label="windowLabel(window)"
           :value="modelValue[window]?.mode ?? 'inherit'"
           :data-testid="`${testIdPrefix}-${window}-mode`"
           @change="setMode(window, ($event.target as HTMLSelectElement).value)"
@@ -26,8 +27,9 @@
         {{ t('admin.settings.schedulingThresholdRange.windowRules.fableHint') }}
       </p>
       <div v-if="modelValue[window]?.mode === 'fixed'" class="mt-2">
-        <label class="input-label">{{ t('admin.settings.schedulingThresholdRange.windowRules.threshold') }}</label>
+        <label :for="`${testIdPrefix}-${window}-threshold`" class="input-label">{{ t('admin.settings.schedulingThresholdRange.windowRules.threshold') }}</label>
         <input
+          :id="`${testIdPrefix}-${window}-threshold`"
           :value="modelValue[window]?.threshold"
           type="number"
           min="1"
@@ -36,6 +38,7 @@
           class="input"
           :data-testid="`${testIdPrefix}-${window}-threshold`"
           @input="setThreshold(window, ($event.target as HTMLInputElement).value)"
+          @keydown.enter.prevent
         />
         <p class="input-hint">{{ t('admin.settings.schedulingThresholdRange.windowRules.thresholdHint') }}</p>
       </div>
@@ -47,7 +50,7 @@
         @update:model-value="setRange(window, $event)"
       />
     </div>
-    <p v-if="!isValidSchedulingThresholdWindowRules(modelValue)" role="alert" class="text-xs text-red-500">
+    <p v-if="hasInvalidFixedRule" role="alert" class="text-xs text-red-600 dark:text-red-400">
       {{ t('admin.settings.schedulingThresholdRange.windowRules.invalid') }}
     </p>
   </div>
@@ -60,7 +63,7 @@ import SchedulingThresholdRangeFields from './SchedulingThresholdRangeFields.vue
 import {
   DEFAULT_SCHEDULING_THRESHOLD_RANGE,
   SCHEDULING_THRESHOLD_WINDOWS,
-  isValidSchedulingThresholdWindowRules,
+  isValidSchedulingThresholdWindowRule,
   type SchedulingThresholdRangeValue,
   type SchedulingThresholdWindowRules
 } from '@/utils/schedulingThresholdRange'
@@ -77,6 +80,9 @@ const emit = defineEmits<{ (e: 'update:modelValue', value: SchedulingThresholdWi
 
 const { t } = useI18n()
 const windows = computed(() => SCHEDULING_THRESHOLD_WINDOWS[props.platform ?? ''] ?? [])
+const hasInvalidFixedRule = computed(() =>
+  Object.values(props.modelValue).some((rule) => rule.mode !== 'random' && !isValidSchedulingThresholdWindowRule(rule))
+)
 const hint = computed(() =>
   t(props.account
     ? 'admin.settings.schedulingThresholdRange.windowRules.accountHint'

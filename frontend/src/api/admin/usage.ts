@@ -260,8 +260,13 @@ export interface UsageTraceDetail {
 /**
  * Get captured request/response JSON and media trace for a usage log (admin only)
  */
-export async function getTrace(id: number): Promise<UsageTraceDetail> {
-  const { data } = await apiClient.get<UsageTraceDetail>(`/admin/usage/${id}/trace`)
+export async function getTrace(
+  id: number,
+  options?: { signal?: AbortSignal }
+): Promise<UsageTraceDetail> {
+  const { data } = await apiClient.get<UsageTraceDetail>(`/admin/usage/${id}/trace`, {
+    signal: options?.signal
+  })
   return data
 }
 

@@ -103,7 +103,7 @@
     </div>
 
     <ConfirmDialog
-      v-if="visible"
+      v-if="visible && showRedeemConfirm"
       :show="showRedeemConfirm"
       :title="t('admin.accounts.claudeResetCredits.confirmTitle')"
       :message="confirmMessage"
@@ -128,6 +128,7 @@ import {
 } from '@/api/admin/claudeResetCredits'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import { accountsReadOnlyKey } from '@/components/account/accountsReadOnly'
+import { getSiteTimeZone } from '@/utils/siteTimezone'
 
 const props = defineProps<{ account: Account }>()
 const accountsReadOnly = inject(accountsReadOnlyKey, false)
@@ -162,7 +163,13 @@ watch(() => [props.account.id, props.account.platform, props.account.type], () =
 const formatTime = (value: string, style: 'short' | 'full'): string => {
   const date = new Date(value)
   if (Number.isNaN(date.getTime())) return value
-  const options: Intl.DateTimeFormatOptions = { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }
+  const options: Intl.DateTimeFormatOptions = {
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    timeZone: getSiteTimeZone()
+  }
   if (style === 'full') options.year = 'numeric'
   return new Intl.DateTimeFormat(undefined, options).format(date)
 }
@@ -170,10 +177,12 @@ const formatTime = (value: string, style: 'short' | 'full'): string => {
 // 与 Codex 的「次数」一致：显示持有的剩余次数，而不是此刻可兑换的次数
 const totalResets = computed(() => (status.value?.credits ?? []).reduce((sum, c) => sum + c.resets_left, 0))
 
-// 优先展示下一张会被使用的券（仅它可能 redeemable），否则取最早到期的一张
+// 优先展示仍有余量的下一张可用券（仅它可能 redeemable），否则取最早到期的一张
 const primaryCredit = computed(() => {
   const credits = status.value?.credits ?? []
-  return credits.find(c => c.redeemable) ?? [...credits].sort((a, b) => expiryMs(a.expires_at) - expiryMs(b.expires_at))[0] ?? null
+  const held = credits.filter(c => c.resets_left > 0)
+  const pool = held.length > 0 ? held : credits
+  return pool.find(c => c.redeemable) ?? [...pool].sort((a, b) => expiryMs(a.expires_at) - expiryMs(b.expires_at))[0] ?? null
 })
 
 // 缺失或无法解析的到期时间排在最后
@@ -326,7 +335,7 @@ async function refresh() {
     const result = await getClaudeResetCredits(props.account.id)
     if (current === generation) status.value = result
   } catch {
-    if (current === generation) { error.value = true; status.value = null }
+    if (current === generation) error.value = true
   } finally {
     if (current === generation) loading.value = false
   }

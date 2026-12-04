@@ -73,7 +73,8 @@ vi.mock('@/composables/useStepUp', () => ({
   stepUpBlockReason: () => '',
 }))
 
-vi.mock('vue-i18n', () => ({
+vi.mock('vue-i18n', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('vue-i18n')>()),
   useI18n: () => ({
     t: (key: string, params?: Record<string, unknown>) =>
       params?.index !== undefined ? `${key}:${params.index}` : params?.day !== undefined ? `${key}:${params.day}` : key,
@@ -114,8 +115,6 @@ describe('admin BackupView', () => {
       importLocalBackup.mockResolvedValue(imported)
       restoreBackup.mockResolvedValue({ ...imported, restore_status: 'running' })
       getBackup.mockResolvedValue({ ...imported, restore_status: 'completed' })
-      vi.spyOn(window, 'confirm').mockReturnValue(true)
-      vi.spyOn(window, 'prompt').mockReturnValue('current-admin-password')
       const wrapper = mountBackupView()
       await flushPromises()
       const file = new File(['zip-data'], 'backup.zip', { type: 'application/zip' })
@@ -125,6 +124,15 @@ describe('admin BackupView', () => {
       await wrapper.get('[data-testid="backup-upload-restore"] button').trigger('click')
       await flushPromises()
       expect(importLocalBackup).toHaveBeenCalledWith(file)
+      const pwInput = document.body.querySelector<HTMLInputElement>('[data-testid="backup-restore-password-input"]')!
+      expect(pwInput).not.toBeNull()
+      expect(pwInput.type).toBe('password')
+      pwInput.value = 'current-admin-password'
+      pwInput.dispatchEvent(new Event('input', { bubbles: true }))
+      await flushPromises()
+      const form = document.body.querySelector<HTMLFormElement>('#backup-restore-confirm-form')!
+      form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+      await flushPromises()
       expect(restoreBackup).toHaveBeenCalledWith('uploaded', 'current-admin-password', true)
       await vi.advanceTimersByTimeAsync(2000)
       await flushPromises()
@@ -137,7 +145,6 @@ describe('admin BackupView', () => {
 
   it('requires explicit confirmation for legacy uploads and does not restore on cancel', async () => {
     importLocalBackup.mockResolvedValue({ ...baseRecord('legacy'), portable: false })
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
     const wrapper = mountBackupView()
     await flushPromises()
     const input = wrapper.get('#backup-upload-file')
@@ -145,7 +152,11 @@ describe('admin BackupView', () => {
     await input.trigger('change')
     await wrapper.get('[data-testid="backup-upload-restore"] button').trigger('click')
     await flushPromises()
-    expect(confirm).toHaveBeenCalledWith('admin.backup.upload.legacyWarning')
+    expect(document.body.textContent).toContain('admin.backup.upload.legacyWarning')
+    const cancelBtn = Array.from(document.body.querySelectorAll<HTMLButtonElement>('.modal-footer button'))
+      .find(btn => btn.textContent?.trim() === 'common.cancel')!
+    cancelBtn.click()
+    await flushPromises()
     expect(restoreBackup).not.toHaveBeenCalled()
   })
 
@@ -377,17 +388,24 @@ describe('admin BackupView', () => {
 
   it('归档删除需要单独确认，有限归档不会显示永不过期', async () => {
     listBackups.mockResolvedValue({ items: [{ ...baseRecord('archived'), monthly_archive: { dates: ['2026-09-01', '2026-09-15'], retain_count: 12 } }] })
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
     const wrapper = mountBackupView()
     await flushPromises()
     expect(wrapper.text()).toContain('admin.backup.archive.badge')
     expect(wrapper.get('tbody tr td:nth-child(6)').text()).toBe('admin.backup.archive.retainLatest')
     const button = wrapper.findAll('button').find(button => button.text() === 'common.delete')!
     await button.trigger('click')
-    expect(confirm).toHaveBeenCalledWith('admin.backup.archive.deleteConfirm')
+    await flushPromises()
+    expect(document.body.textContent).toContain('admin.backup.archive.deleteConfirm')
+    const cancelBtn = Array.from(document.body.querySelectorAll<HTMLButtonElement>('.modal-footer button'))
+      .find(btn => btn.textContent?.trim() === 'common.cancel')!
+    cancelBtn.click()
+    await flushPromises()
     expect(deleteBackup).not.toHaveBeenCalled()
-    confirm.mockReturnValue(true)
     await button.trigger('click')
+    await flushPromises()
+    const confirmBtn = Array.from(document.body.querySelectorAll<HTMLButtonElement>('.modal-footer button'))
+      .find(btn => btn.textContent?.trim() === 'common.confirm')!
+    confirmBtn.click()
     await flushPromises()
     expect(deleteBackup).toHaveBeenCalledWith('archived', true)
   })

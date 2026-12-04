@@ -15,11 +15,19 @@
       </div>
     </div>
 
-    <div v-else-if="errorMessage" class="p-6 text-center text-sm text-red-600 dark:text-red-400">
-      {{ errorMessage }}
+    <div v-else-if="errorMessage" class="flex flex-col items-center gap-3 p-6 text-center text-sm text-red-600 dark:text-red-400">
+      <div>{{ errorMessage }}</div>
+      <button
+        v-if="props.usageId && props.usageId > 0"
+        type="button"
+        class="btn btn-secondary btn-sm"
+        @click="loadTrace(props.usageId)"
+      >
+        {{ t('admin.usage.traceModal.retry') }}
+      </button>
     </div>
 
-    <div v-else-if="detail" class="space-y-5 p-4 sm:p-6">
+    <div v-else-if="detail" class="space-y-5">
       <!-- Top Action Bar -->
       <div class="flex flex-wrap items-center justify-between gap-2">
         <div class="flex flex-wrap items-center gap-2 text-xs text-gray-500 dark:text-gray-400">
@@ -29,6 +37,16 @@
           <span v-if="detail.summary.request_id" class="break-all font-mono">
             {{ detail.summary.request_id }}
           </span>
+          <button
+            v-if="detail.summary.upstream_request_id"
+            type="button"
+            class="inline-flex items-center gap-1 rounded bg-gray-100 px-1.5 py-0.5 font-mono text-[11px] text-gray-700 transition-colors hover:bg-gray-200 dark:bg-dark-800 dark:text-gray-200 dark:hover:bg-dark-700"
+            :title="t('admin.usage.traceModal.upstreamRequestId')"
+            @click="copyTextValue('upstreamId', detail.summary.upstream_request_id)"
+          >
+            <span class="max-w-[200px] truncate">{{ detail.summary.upstream_request_id }}</span>
+            <Icon :name="copiedKey === 'upstreamId' ? 'check' : 'copy'" size="xs" />
+          </button>
           <span>·</span>
           <span>{{ formatDateTime(detail.summary.created_at) }}</span>
         </div>
@@ -45,20 +63,20 @@
       <!-- Summary Grid -->
       <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <div class="rounded-xl bg-gray-50 p-3.5 dark:bg-dark-900">
-          <div class="text-[11px] font-semibold uppercase tracking-wide text-gray-400">
+          <div class="text-[11px] font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400">
             {{ t('admin.usage.traceModal.model') }}
           </div>
           <div class="mt-1 break-all font-mono text-xs font-medium text-gray-900 dark:text-white">
             <span>{{ detail.summary.requested_model || detail.summary.model || '—' }}</span>
             <template v-if="detail.summary.upstream_model && detail.summary.upstream_model !== (detail.summary.requested_model || detail.summary.model)">
-              <span class="mx-1 text-gray-400">→</span>
+              <span class="mx-1 text-gray-500 dark:text-gray-400">→</span>
               <span class="text-primary-600 dark:text-primary-400">{{ detail.summary.upstream_model }}</span>
             </template>
           </div>
         </div>
 
         <div class="rounded-xl bg-gray-50 p-3.5 dark:bg-dark-900">
-          <div class="text-[11px] font-semibold uppercase tracking-wide text-gray-400">
+          <div class="text-[11px] font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400">
             {{ t('admin.usage.traceModal.statusAndLatency') }}
           </div>
           <div class="mt-1 flex flex-wrap items-center gap-2 font-mono text-xs font-medium text-gray-900 dark:text-white">
@@ -73,13 +91,13 @@
             </span>
             <span>{{ detail.summary.duration_ms ? `${(detail.summary.duration_ms / 1000).toFixed(2)}s` : '—' }}</span>
             <span v-if="detail.summary.image_count > 0" class="text-primary-600 dark:text-primary-400">
-              {{ detail.summary.image_count }} img{{ detail.summary.image_size ? ` (${detail.summary.image_size})` : '' }}
+              {{ t('admin.usage.traceModal.imageCount', { count: detail.summary.image_count }) }}{{ detail.summary.image_size ? ` (${detail.summary.image_size})` : '' }}
             </span>
           </div>
         </div>
 
         <div class="rounded-xl bg-gray-50 p-3.5 dark:bg-dark-900">
-          <div class="text-[11px] font-semibold uppercase tracking-wide text-gray-400">
+          <div class="text-[11px] font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400">
             {{ t('admin.usage.traceModal.endpoint') }}
           </div>
           <div class="mt-1 break-all font-mono text-xs font-medium text-gray-900 dark:text-white">
@@ -88,7 +106,7 @@
         </div>
 
         <div class="rounded-xl bg-gray-50 p-3.5 dark:bg-dark-900">
-          <div class="text-[11px] font-semibold uppercase tracking-wide text-gray-400">
+          <div class="text-[11px] font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400">
             {{ t('admin.usage.traceModal.upstreamUrl') }}
           </div>
           <div class="mt-1 break-all font-mono text-xs font-medium text-gray-900 dark:text-white">
@@ -121,7 +139,7 @@
               <span>{{ copiedKey === 'prompt' ? t('common.copied') : t('admin.usage.traceModal.copyText') }}</span>
             </button>
           </div>
-          <pre class="max-h-48 overflow-auto whitespace-pre-wrap break-words font-sans text-xs leading-relaxed text-gray-800 dark:text-gray-200">{{ detail.prompt }}</pre>
+          <pre class="max-h-48 overflow-auto overscroll-contain whitespace-pre-wrap break-words font-sans text-xs leading-relaxed text-gray-800 dark:text-gray-200">{{ detail.prompt }}</pre>
         </div>
 
         <div v-if="detail.response_text" class="rounded-xl border border-gray-200 bg-white p-3.5 dark:border-dark-700 dark:bg-dark-900/60">
@@ -138,7 +156,7 @@
               <span>{{ copiedKey === 'response' ? t('common.copied') : t('admin.usage.traceModal.copyText') }}</span>
             </button>
           </div>
-          <pre class="max-h-48 overflow-auto whitespace-pre-wrap break-words font-sans text-xs leading-relaxed text-gray-800 dark:text-gray-200">{{ detail.response_text }}</pre>
+          <pre class="max-h-48 overflow-auto overscroll-contain whitespace-pre-wrap break-words font-sans text-xs leading-relaxed text-gray-800 dark:text-gray-200">{{ detail.response_text }}</pre>
         </div>
       </div>
 
@@ -190,38 +208,73 @@
               v-for="tab in jsonTabs"
               :key="tab.key"
               type="button"
-              class="rounded-lg px-2.5 py-1 text-xs font-medium transition-colors"
+              class="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium transition-colors"
               :class="activeJsonTab === tab.key
                 ? 'bg-primary-600 text-white'
                 : 'text-gray-600 hover:bg-gray-200/70 dark:text-gray-300 dark:hover:bg-dark-700'"
-              @click="activeJsonTab = tab.key"
+              @click="selectJsonTab(tab.key)"
             >
-              {{ tab.label }}
+              <span>{{ tab.label }}</span>
+              <span
+                v-if="tab.hasData"
+                class="h-1.5 w-1.5 rounded-full"
+                :class="activeJsonTab === tab.key ? 'bg-white/90' : 'bg-emerald-500'"
+                aria-hidden="true"
+              ></span>
             </button>
           </div>
+          <div class="flex items-center gap-1.5">
+            <button
+              type="button"
+              class="btn btn-sm px-2 py-1 text-xs"
+              :class="wrapJson ? 'border border-primary-200 bg-primary-50 text-primary-700 dark:border-primary-800/60 dark:bg-primary-900/30 dark:text-primary-300' : 'btn-secondary'"
+              :aria-pressed="wrapJson"
+              @click="wrapJson = !wrapJson"
+            >
+              {{ t('admin.usage.traceModal.wrapLines') }}
+            </button>
+            <button
+              type="button"
+              class="btn btn-secondary btn-sm px-2.5 py-1 text-xs"
+              @click="copyActiveJson"
+            >
+              <Icon :name="copiedKey === 'tab' ? 'check' : 'copy'" size="xs" />
+              <span>{{ copiedKey === 'tab' ? t('common.copied') : t('admin.usage.traceModal.copyTab') }}</span>
+            </button>
+          </div>
+        </div>
+        <div
+          v-if="isActiveJsonTruncated"
+          class="flex flex-wrap items-center justify-between gap-2 border-b border-gray-800 bg-gray-900 px-4 py-2 text-[11px] text-amber-300"
+        >
+          <span>{{ t('admin.usage.traceModal.jsonTruncatedHint', { limit: JSON_PREVIEW_CHAR_LIMIT.toLocaleString() }) }}</span>
           <button
             type="button"
-            class="btn btn-secondary btn-sm px-2.5 py-1 text-xs"
-            @click="copyActiveJson"
+            class="rounded bg-amber-500/20 px-2 py-0.5 font-medium text-amber-200 transition-colors hover:bg-amber-500/30"
+            @click="showFullJson = true"
           >
-            <Icon :name="copiedKey === 'tab' ? 'check' : 'copy'" size="xs" />
-            <span>{{ copiedKey === 'tab' ? t('common.copied') : t('admin.usage.traceModal.copyTab') }}</span>
+            {{ t('admin.usage.traceModal.showFullJson', { size: formatBytes(activeJsonText.length) }) }}
           </button>
         </div>
-        <pre class="max-h-[420px] overflow-auto bg-gray-950 p-4 font-mono text-xs leading-relaxed text-gray-100">{{ activeJsonText }}</pre>
+        <pre
+          class="max-h-[420px] overflow-auto overscroll-contain bg-gray-950 p-4 font-mono text-xs leading-relaxed text-gray-100"
+          :class="wrapJson ? 'whitespace-pre-wrap break-all' : 'whitespace-pre'"
+        >{{ displayedJsonText }}</pre>
       </div>
     </div>
   </BaseDialog>
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import Icon from '@/components/icons/Icon.vue'
 import { useClipboard } from '@/composables/useClipboard'
 import { adminUsageAPI, type UsageTraceDetail } from '@/api/admin/usage'
 import { formatDateTime } from '@/utils/format'
+
+const JSON_PREVIEW_CHAR_LIMIT = 100_000
 
 const props = defineProps<{
   show: boolean
@@ -239,60 +292,98 @@ type JsonTabKey = 'inbound' | 'upstreamReq' | 'upstreamResp' | 'all'
 
 const loading = ref(false)
 const errorMessage = ref('')
-const detail = ref<UsageTraceDetail | null>(null)
+const detail = shallowRef<UsageTraceDetail | null>(null)
 const activeJsonTab = ref<JsonTabKey>('inbound')
+const wrapJson = ref(false)
+const showFullJson = ref(false)
 const copiedKey = ref<string | null>(null)
 let copiedTimer: ReturnType<typeof setTimeout> | null = null
+let activeAbortController: AbortController | null = null
 let loadSeq = 0
+const formattedJsonCache = new Map<JsonTabKey, string>()
 
-const jsonTabs = computed<Array<{ key: JsonTabKey; label: string }>>(() => [
-  { key: 'inbound', label: t('admin.usage.traceModal.tabs.inbound') },
-  { key: 'upstreamReq', label: t('admin.usage.traceModal.tabs.upstreamReq') },
-  { key: 'upstreamResp', label: t('admin.usage.traceModal.tabs.upstreamResp') },
-  { key: 'all', label: t('admin.usage.traceModal.tabs.all') }
+function hasNonEmptyPayload(value: unknown): boolean {
+  if (value == null) return false
+  if (Array.isArray(value)) return value.length > 0
+  if (typeof value === 'object') return Object.keys(value as Record<string, unknown>).length > 0
+  if (typeof value === 'string') return value.trim().length > 0
+  return true
+}
+
+const jsonTabs = computed<Array<{ key: JsonTabKey; label: string; hasData: boolean }>>(() => [
+  { key: 'inbound', label: t('admin.usage.traceModal.tabs.inbound'), hasData: hasNonEmptyPayload(detail.value?.inbound_payload) },
+  { key: 'upstreamReq', label: t('admin.usage.traceModal.tabs.upstreamReq'), hasData: hasNonEmptyPayload(detail.value?.upstream_request) },
+  { key: 'upstreamResp', label: t('admin.usage.traceModal.tabs.upstreamResp'), hasData: hasNonEmptyPayload(detail.value?.upstream_response) },
+  { key: 'all', label: t('admin.usage.traceModal.tabs.all'), hasData: Boolean(detail.value) }
 ])
 
-const fullBundleObject = computed(() => {
-  if (!detail.value) return {}
+function buildFullBundleObject(d: UsageTraceDetail) {
   return {
-    summary: detail.value.summary,
-    prompt: detail.value.prompt || undefined,
-    response_text: detail.value.response_text || undefined,
-    inbound_payload: detail.value.inbound_payload,
-    upstream_request: detail.value.upstream_request,
-    upstream_response: detail.value.upstream_response,
-    media_assets: detail.value.media_assets
+    summary: d.summary,
+    prompt: d.prompt || undefined,
+    response_text: d.response_text || undefined,
+    inbound_payload: d.inbound_payload,
+    upstream_request: d.upstream_request,
+    upstream_response: d.upstream_response,
+    media_assets: d.media_assets
   }
-})
+}
+
+function getFormattedJson(tab: JsonTabKey): string {
+  const current = detail.value
+  if (!current) return '{}'
+  const cached = formattedJsonCache.get(tab)
+  if (cached !== undefined) return cached
+  let target: unknown
+  switch (tab) {
+    case 'inbound':
+      target = current.inbound_payload ?? {}
+      break
+    case 'upstreamReq':
+      target = current.upstream_request ?? {}
+      break
+    case 'upstreamResp':
+      target = current.upstream_response ?? {}
+      break
+    default:
+      target = buildFullBundleObject(current)
+  }
+  let text: string
+  try {
+    text = JSON.stringify(target, null, 2) ?? '{}'
+  } catch {
+    text = String(target)
+  }
+  formattedJsonCache.set(tab, text)
+  return text
+}
 
 const activeJsonText = computed(() => {
   if (!detail.value) return '{}'
-  let target: unknown
-  switch (activeJsonTab.value) {
-    case 'inbound':
-      target = detail.value.inbound_payload ?? {}
-      break
-    case 'upstreamReq':
-      target = detail.value.upstream_request ?? {}
-      break
-    case 'upstreamResp':
-      target = detail.value.upstream_response ?? {}
-      break
-    default:
-      target = fullBundleObject.value
-  }
-  try {
-    return JSON.stringify(target, null, 2)
-  } catch {
-    return String(target)
-  }
+  return getFormattedJson(activeJsonTab.value)
 })
+
+const isActiveJsonTruncated = computed(
+  () => !showFullJson.value && activeJsonText.value.length > JSON_PREVIEW_CHAR_LIMIT
+)
+
+const displayedJsonText = computed(() =>
+  isActiveJsonTruncated.value
+    ? `${activeJsonText.value.slice(0, JSON_PREVIEW_CHAR_LIMIT)}\n...`
+    : activeJsonText.value
+)
+
+function selectJsonTab(tab: JsonTabKey) {
+  activeJsonTab.value = tab
+  showFullJson.value = false
+}
 
 function markCopied(key: string) {
   copiedKey.value = key
   if (copiedTimer) clearTimeout(copiedTimer)
   copiedTimer = setTimeout(() => {
     copiedKey.value = null
+    copiedTimer = null
   }, 1800)
 }
 
@@ -306,12 +397,11 @@ async function copyActiveJson() {
 }
 
 async function copyFullBundle() {
-  const text = JSON.stringify(fullBundleObject.value, null, 2)
-  await copyTextValue('bundle', text)
+  await copyTextValue('bundle', getFormattedJson('all'))
 }
 
 function thumbUrlFor(url: string) {
-  if (!url || !url.includes('/api/v1/image-studio-assets')) return url
+  if (!url || !url.startsWith('/api/v1/image-studio-assets')) return url
   return url.includes('?') ? `${url}&thumb=md` : `${url}?thumb=md`
 }
 
@@ -321,18 +411,39 @@ function formatBytes(n: number) {
   return `${n} B`
 }
 
+function resetState() {
+  loadSeq++
+  activeAbortController?.abort()
+  activeAbortController = null
+  loading.value = false
+  errorMessage.value = ''
+  detail.value = null
+  showFullJson.value = false
+  copiedKey.value = null
+  formattedJsonCache.clear()
+}
+
+function isCanceledError(err: any): boolean {
+  return err?.name === 'AbortError' || err?.name === 'CanceledError' || err?.code === 'ERR_CANCELED'
+}
+
 async function loadTrace(id: number) {
   const seq = ++loadSeq
+  activeAbortController?.abort()
+  const controller = new AbortController()
+  activeAbortController = controller
   loading.value = true
   errorMessage.value = ''
   detail.value = null
   activeJsonTab.value = 'inbound'
+  showFullJson.value = false
+  formattedJsonCache.clear()
   try {
-    const res = await adminUsageAPI.getTrace(id)
-    if (seq !== loadSeq) return
+    const res = await adminUsageAPI.getTrace(id, { signal: controller.signal })
+    if (seq !== loadSeq || controller.signal.aborted) return
     detail.value = res
   } catch (err: any) {
-    if (seq !== loadSeq) return
+    if (seq !== loadSeq || controller.signal.aborted || isCanceledError(err)) return
     errorMessage.value = err?.response?.data?.message || err?.message || t('admin.usage.traceModal.loadFailed')
   } finally {
     if (seq === loadSeq) {
@@ -346,8 +457,20 @@ watch(
   ([show, id]) => {
     if (show && id && id > 0) {
       void loadTrace(id)
+    } else if (!show) {
+      resetState()
     }
   },
   { immediate: true }
 )
+
+onUnmounted(() => {
+  activeAbortController?.abort()
+  activeAbortController = null
+  if (copiedTimer) {
+    clearTimeout(copiedTimer)
+    copiedTimer = null
+  }
+  formattedJsonCache.clear()
+})
 </script>

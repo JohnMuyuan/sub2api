@@ -912,8 +912,8 @@ const getStickyColumnClass = (column: Column, index: number) => {
     }
   }
 
-  // 操作列固定（最后一列）
-  if (props.stickyActionsColumn && column.key === 'actions') {
+  // 操作列或显式右侧固定列（最后一列）
+  if ((props.stickyActionsColumn && column.key === 'actions') || column.stickyRight) {
     classes.push('sticky-col sticky-col-right')
   }
 

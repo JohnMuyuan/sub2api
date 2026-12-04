@@ -54,7 +54,7 @@ export const SCHEDULING_THRESHOLD_WINDOWS: Record<string, string[]> = {
   openai: ['5h', '7d'],
   anthropic: ['5h', '7d', '7d_oi'],
   grok: ['quota'],
-  kimi: ['5h', 'weekly'],
+  kimi: ['5h', 'weekly', 'monthly'],
   zhipu: ['5h', 'weekly'],
   minimax: ['5h', 'weekly'],
   opencode_go: ['5h', 'weekly', 'monthly'],

@@ -87,7 +87,7 @@ describe('UsageTraceModal', () => {
     })
     await flushPromises()
 
-    expect(adminUsageAPI.getTrace).toHaveBeenCalledWith(501)
+    expect(adminUsageAPI.getTrace).toHaveBeenCalledWith(501, expect.objectContaining({ signal: expect.any(AbortSignal) }))
     expect(wrapper.text()).toContain('保持黑紫万圣节外套敞开')
     expect(wrapper.text()).toContain('Adjusted jacket open')
     expect(wrapper.text()).toContain('HTTP 200')

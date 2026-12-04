@@ -25,6 +25,13 @@ export default {
     deleteSession: '删除会话',
     confirmDeleteSession: '确定删除当前会话及其生成图片吗？',
     deleteTurn: '删除本轮',
+    confirmDeleteTurn: '确定删除这一轮生成记录及其图片吗？',
+    reusePromptAndRefs: '复用提示词重绘',
+    retryTurn: '重试本轮',
+    loadMore: '加载更多',
+    loadingMore: '加载中...',
+    emptySearchSessions: '未找到匹配的会话',
+    imageLoadFailed: '图片加载失败',
     emptySessionTitle: '开始生图或改图',
     emptySessionDesc: '在下方输入画面描述即可生成图片；生成后可继续输入修改要求进行连续多轮改图，或上传参考图编辑。',
     emptyGalleryTitle: '暂无历史图片',
@@ -93,6 +100,9 @@ export default {
       spec: '规格参数',
       latency: '生成耗时',
       revisedPrompt: '模型补充说明',
+      copyRevisedPrompt: '复制补充说明',
+      prevImage: '上一张',
+      nextImage: '下一张',
       editFromThis: '基于此图继续修改'
     },
     presets: {
@@ -125,7 +135,12 @@ export default {
       generated: '图片生成完成',
       presetSaved: '已保存到预设参考图',
       presetRenamed: '预设名称已更新',
-      presetDeleted: '预设已删除'
+      presetDeleted: '预设已删除',
+      fileTooLarge: '图片「{name}」超过 20 MB 大小限制，已跳过',
+      unsupportedFileType: '「{name}」不是支持的图片文件，已跳过',
+      maxRefsReached: '单次最多附带 {max} 张参考图',
+      fileReadFailed: '读取图片「{name}」失败',
+      reusedTurn: '已将本轮提示词与参考图填回输入框'
     }
   }
 }

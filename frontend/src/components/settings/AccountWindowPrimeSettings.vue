@@ -43,6 +43,8 @@
               class="input"
               :aria-label="t('admin.settings.windowPrime.delayMin')"
               data-testid="window-prime-delay-min"
+              @input="saved = false"
+              @keydown.enter.prevent
             />
             <input
               v-model.number="form.delay_max_minutes"
@@ -52,6 +54,8 @@
               class="input"
               :aria-label="t('admin.settings.windowPrime.delayMax')"
               data-testid="window-prime-delay-max"
+              @input="saved = false"
+              @keydown.enter.prevent
             />
           </div>
           <p class="input-hint">{{ t('admin.settings.windowPrime.delayHint') }}</p>
@@ -59,7 +63,7 @@
         <div>
           <div class="flex items-center justify-between">
             <label class="input-label mb-0">{{ t('admin.settings.windowPrime.activeHours') }}</label>
-            <Toggle v-model="form.active_hours_enabled" data-testid="window-prime-active-hours-enabled" />
+            <Toggle v-model="form.active_hours_enabled" data-testid="window-prime-active-hours-enabled" @update:model-value="saved = false" />
           </div>
           <div v-if="form.active_hours_enabled" class="mt-2 grid grid-cols-2 gap-3">
             <input
@@ -69,6 +73,8 @@
               placeholder="08:00"
               :aria-label="t('admin.settings.windowPrime.activeHoursStart')"
               data-testid="window-prime-active-hours-start"
+              @input="saved = false"
+              @keydown.enter.prevent
             />
             <input
               v-model="form.active_hours_end"
@@ -77,6 +83,8 @@
               placeholder="24:00"
               :aria-label="t('admin.settings.windowPrime.activeHoursEnd')"
               data-testid="window-prime-active-hours-end"
+              @input="saved = false"
+              @keydown.enter.prevent
             />
           </div>
           <p class="input-hint">{{ t('admin.settings.windowPrime.activeHoursHint') }}</p>
@@ -84,8 +92,8 @@
       </div>
 
       <div class="mt-4">
-        <label class="input-label">{{ t('admin.settings.windowPrime.prompts') }}</label>
-        <textarea v-model="promptsText" rows="4" class="input" placeholder="Hi" data-testid="window-prime-prompts" />
+        <label for="window-prime-prompts" class="input-label">{{ t('admin.settings.windowPrime.prompts') }}</label>
+        <textarea id="window-prime-prompts" v-model="promptsText" rows="4" class="input" placeholder="Hi" data-testid="window-prime-prompts" @input="saved = false" />
         <p class="input-hint">{{ t('admin.settings.windowPrime.promptsHint') }}</p>
       </div>
 
@@ -99,11 +107,12 @@
         {{ t('admin.settings.windowPrime.save') }}
       </button>
     </template>
+    <p v-else-if="loading" class="text-sm text-gray-500 dark:text-gray-400">{{ t('common.loading') }}</p>
     <button v-else type="button" class="btn btn-secondary btn-sm" :disabled="loading" @click="load">
       {{ t('admin.settings.windowPrime.retry') }}
     </button>
-    <p v-if="error" role="alert" class="mt-2 text-sm text-red-500">{{ error }}</p>
-    <p v-if="saved" role="status" class="mt-2 text-sm text-green-600">{{ t('admin.settings.windowPrime.saved') }}</p>
+    <p v-if="error" role="alert" class="mt-2 text-sm text-red-600 dark:text-red-400">{{ error }}</p>
+    <p v-if="saved" role="status" class="mt-2 text-sm text-green-600 dark:text-green-400">{{ t('admin.settings.windowPrime.saved') }}</p>
   </div>
 </template>
 
@@ -162,6 +171,10 @@ async function save() {
   const settings = { ...form.value, prompts }
   delete settings.default_models
   delete settings.model_options
+  if (!settings.active_hours_enabled) {
+    if (!isValidWindowPrimeClock(settings.active_hours_start)) settings.active_hours_start = '08:00'
+    if (!isValidWindowPrimeClock(settings.active_hours_end, true)) settings.active_hours_end = '24:00'
+  }
   if (
     !isValidWindowPrimeDelay(settings.delay_min_minutes, settings.delay_max_minutes) ||
     !isValidWindowPrimeClock(settings.active_hours_start) ||

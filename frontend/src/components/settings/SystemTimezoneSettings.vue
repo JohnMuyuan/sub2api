@@ -5,14 +5,25 @@
     <template v-if="settings">
       <p class="text-sm text-gray-700 dark:text-gray-300">{{ t('admin.settings.systemTimezone.effective', { timezone: settings.effective_timezone }) }}</p>
       <label for="system-timezone" class="block text-sm font-medium text-gray-700 dark:text-gray-300">{{ t('admin.settings.systemTimezone.label') }}</label>
-      <input id="system-timezone" v-model="value" type="text" list="system-timezones" class="input" placeholder="Asia/Taipei" :disabled="loading" />
+      <input
+        id="system-timezone"
+        v-model="value"
+        type="text"
+        list="system-timezones"
+        class="input"
+        placeholder="Asia/Taipei"
+        :disabled="loading"
+        @input="saved = false"
+        @keydown.enter.prevent="save"
+      />
       <datalist id="system-timezones"><option v-for="zone in zones" :key="zone" :value="zone" /></datalist>
       <p class="text-xs text-gray-500 dark:text-gray-400">{{ t('admin.settings.systemTimezone.fallback', { timezone: settings.fallback_timezone }) }}</p>
       <p v-if="settings.restart_required" role="status" class="text-sm text-amber-600 dark:text-amber-400">{{ t('admin.settings.systemTimezone.pending') }}</p>
       <button type="button" class="btn btn-primary btn-sm" :disabled="loading" @click="save">{{ t('admin.settings.systemTimezone.save') }}</button>
     </template>
+    <p v-else-if="loading" class="text-sm text-gray-500 dark:text-gray-400">{{ t('common.loading') }}</p>
     <button v-else type="button" class="btn btn-secondary btn-sm" :disabled="loading" @click="load">{{ t('admin.settings.systemTimezone.retry') }}</button>
-    <p v-if="error" role="alert" class="text-sm text-red-500">{{ error }}</p>
+    <p v-if="error" role="alert" class="text-sm text-red-600 dark:text-red-400">{{ error }}</p>
     <p v-if="saved" role="status" class="text-sm text-green-600 dark:text-green-400">{{ t('admin.settings.systemTimezone.saved') }}</p>
   </section>
 </template>

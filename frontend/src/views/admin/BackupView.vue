@@ -4,7 +4,7 @@
         <h3 class="text-base font-semibold text-gray-900 dark:text-white">{{ t('admin.backup.upload.title') }}</h3>
         <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">{{ t('admin.backup.upload.description') }}</p>
         <label for="backup-upload-file" class="input-label mt-4">{{ t('admin.backup.upload.file') }}</label>
-        <input id="backup-upload-file" type="file" accept=".zip,application/zip" class="input w-full" :disabled="uploadingBackup || !!restoringId" @change="selectRestoreFile" />
+        <input ref="restoreFileInputRef" id="backup-upload-file" type="file" accept=".zip,application/zip" class="input w-full" :disabled="uploadingBackup || !!restoringId" @change="selectRestoreFile" />
         <p class="mt-2 text-xs text-gray-500 dark:text-gray-400">{{ t('admin.backup.upload.limitHint') }}</p>
         <button type="button" class="btn btn-primary btn-sm mt-4" :disabled="!restoreFile || uploadingBackup || !!restoringId" @click="uploadAndRestore">
           {{ uploadingBackup ? t('admin.backup.upload.validating') : t('admin.backup.upload.action') }}
@@ -269,6 +269,20 @@
                       ? t(`admin.backup.progress.${record.progress}`)
                       : t(`admin.backup.status.${record.status}`) }}
                   </span>
+                  <div
+                    v-if="record.status === 'failed' && record.error_message"
+                    class="mt-1 max-w-[220px] break-words text-[11px] text-red-600 dark:text-red-400"
+                    :title="record.error_message"
+                  >
+                    {{ record.error_message }}
+                  </div>
+                  <div
+                    v-if="record.restore_status === 'failed' && record.restore_error"
+                    class="mt-1 max-w-[220px] break-words text-[11px] text-red-600 dark:text-red-400"
+                    :title="record.restore_error"
+                  >
+                    {{ record.restore_error }}
+                  </div>
                 </td>
                 <td class="py-3 pr-4 text-xs">
                   {{ record.file_name }}
@@ -302,7 +316,7 @@
                       type="button"
                       class="btn btn-secondary btn-xs"
                       :disabled="restoringId === record.id"
-                      @click="restoreBackup(record.id)"
+                      @click="openRestoreDialog(record.id, false)"
                     >
                       {{ restoringId === record.id ? t('common.loading') : t('admin.backup.actions.restore') }}
                     </button>
@@ -310,7 +324,7 @@
                       v-if="record.status !== 'running'"
                       type="button"
                       class="btn btn-danger btn-xs"
-                      @click="removeBackup(record.id)"
+                      @click="requestRemoveBackup(record.id)"
                     >
                       {{ t('common.delete') }}
                     </button>
@@ -329,136 +343,176 @@
     </div>
 
     <!-- Cloudflare R2 Setup Guide Modal -->
-    <teleport to="body">
-      <transition name="modal">
-        <div v-if="showR2Guide" class="fixed inset-0 z-50 flex items-center justify-center p-4" @mousedown.self="showR2Guide = false">
-          <div class="fixed inset-0 bg-black/50" @click="showR2Guide = false"></div>
-          <div class="relative max-h-[85vh] w-full max-w-2xl overflow-y-auto rounded-xl bg-white p-6 shadow-2xl dark:bg-dark-800">
-            <button type="button" class="absolute right-4 top-4 text-gray-400 hover:text-gray-600 dark:hover:text-gray-200" @click="showR2Guide = false">
-              <svg class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" /></svg>
-            </button>
+    <BaseDialog
+      :show="showR2Guide"
+      :title="t('admin.backup.r2Guide.title')"
+      width="wide"
+      :close-on-click-outside="true"
+      @close="showR2Guide = false"
+    >
+      <p class="mb-4 text-sm text-gray-500 dark:text-gray-400">{{ t('admin.backup.r2Guide.intro') }}</p>
 
-            <h2 class="mb-4 text-lg font-bold text-gray-900 dark:text-white">{{ t('admin.backup.r2Guide.title') }}</h2>
-            <p class="mb-4 text-sm text-gray-500 dark:text-gray-400">{{ t('admin.backup.r2Guide.intro') }}</p>
+      <!-- Step 1 -->
+      <div class="mb-5">
+        <h3 class="mb-2 flex items-center gap-2 text-sm font-semibold text-gray-900 dark:text-white">
+          <span class="flex h-6 w-6 items-center justify-center rounded-full bg-primary-100 text-xs font-bold text-primary-700 dark:bg-primary-900/40 dark:text-primary-300">1</span>
+          {{ t('admin.backup.r2Guide.step1.title') }}
+        </h3>
+        <ol class="ml-8 list-decimal space-y-1 text-sm text-gray-600 dark:text-gray-300">
+          <li>{{ t('admin.backup.r2Guide.step1.line1') }}</li>
+          <li>{{ t('admin.backup.r2Guide.step1.line2') }}</li>
+          <li>{{ t('admin.backup.r2Guide.step1.line3') }}</li>
+        </ol>
+      </div>
 
-            <!-- Step 1 -->
-            <div class="mb-5">
-              <h3 class="mb-2 flex items-center gap-2 text-sm font-semibold text-gray-900 dark:text-white">
-                <span class="flex h-6 w-6 items-center justify-center rounded-full bg-primary-100 text-xs font-bold text-primary-700 dark:bg-primary-900/40 dark:text-primary-300">1</span>
-                {{ t('admin.backup.r2Guide.step1.title') }}
-              </h3>
-              <ol class="ml-8 list-decimal space-y-1 text-sm text-gray-600 dark:text-gray-300">
-                <li>{{ t('admin.backup.r2Guide.step1.line1') }}</li>
-                <li>{{ t('admin.backup.r2Guide.step1.line2') }}</li>
-                <li>{{ t('admin.backup.r2Guide.step1.line3') }}</li>
-              </ol>
-            </div>
-
-            <!-- Step 2 -->
-            <div class="mb-5">
-              <h3 class="mb-2 flex items-center gap-2 text-sm font-semibold text-gray-900 dark:text-white">
-                <span class="flex h-6 w-6 items-center justify-center rounded-full bg-primary-100 text-xs font-bold text-primary-700 dark:bg-primary-900/40 dark:text-primary-300">2</span>
-                {{ t('admin.backup.r2Guide.step2.title') }}
-              </h3>
-              <ol class="ml-8 list-decimal space-y-1 text-sm text-gray-600 dark:text-gray-300">
-                <li>{{ t('admin.backup.r2Guide.step2.line1') }}</li>
-                <li>{{ t('admin.backup.r2Guide.step2.line2') }}</li>
-                <li>{{ t('admin.backup.r2Guide.step2.line3') }}</li>
-                <li>{{ t('admin.backup.r2Guide.step2.line4') }}</li>
-              </ol>
-              <div class="mt-2 rounded-lg bg-amber-50 p-3 text-xs text-amber-700 dark:bg-amber-900/20 dark:text-amber-300">
-                {{ t('admin.backup.r2Guide.step2.warning') }}
-              </div>
-            </div>
-
-            <!-- Step 3 -->
-            <div class="mb-5">
-              <h3 class="mb-2 flex items-center gap-2 text-sm font-semibold text-gray-900 dark:text-white">
-                <span class="flex h-6 w-6 items-center justify-center rounded-full bg-primary-100 text-xs font-bold text-primary-700 dark:bg-primary-900/40 dark:text-primary-300">3</span>
-                {{ t('admin.backup.r2Guide.step3.title') }}
-              </h3>
-              <p class="ml-8 text-sm text-gray-600 dark:text-gray-300">{{ t('admin.backup.r2Guide.step3.desc') }}</p>
-              <code class="ml-8 mt-1 block rounded bg-gray-100 px-3 py-2 text-xs text-gray-800 dark:bg-dark-700 dark:text-gray-200">https://&lt;{{ t('admin.backup.r2Guide.step3.accountId') }}&gt;.r2.cloudflarestorage.com</code>
-            </div>
-
-            <!-- Step 4: Fill form -->
-            <div class="mb-5">
-              <h3 class="mb-2 flex items-center gap-2 text-sm font-semibold text-gray-900 dark:text-white">
-                <span class="flex h-6 w-6 items-center justify-center rounded-full bg-primary-100 text-xs font-bold text-primary-700 dark:bg-primary-900/40 dark:text-primary-300">4</span>
-                {{ t('admin.backup.r2Guide.step4.title') }}
-              </h3>
-              <div class="ml-8 overflow-hidden rounded-lg border border-gray-200 dark:border-dark-600">
-                <table class="w-full text-sm">
-                  <tbody>
-                    <tr v-for="(row, i) in r2ConfigRows" :key="i" class="border-b border-gray-100 dark:border-dark-700 last:border-0">
-                      <td class="whitespace-nowrap bg-gray-50 px-3 py-2 font-medium text-gray-700 dark:bg-dark-700 dark:text-gray-300">{{ row.field }}</td>
-                      <td class="px-3 py-2 text-gray-600 dark:text-gray-400"><code class="text-xs">{{ row.value }}</code></td>
-                    </tr>
-                  </tbody>
-                </table>
-              </div>
-            </div>
-
-            <!-- Free tier note -->
-            <div class="rounded-lg bg-green-50 p-3 text-xs text-green-700 dark:bg-green-900/20 dark:text-green-300">
-              {{ t('admin.backup.r2Guide.freeTier') }}
-            </div>
-
-            <div class="mt-4 text-right">
-              <button type="button" class="btn btn-primary btn-sm" @click="showR2Guide = false">{{ t('common.close') }}</button>
-            </div>
-          </div>
+      <!-- Step 2 -->
+      <div class="mb-5">
+        <h3 class="mb-2 flex items-center gap-2 text-sm font-semibold text-gray-900 dark:text-white">
+          <span class="flex h-6 w-6 items-center justify-center rounded-full bg-primary-100 text-xs font-bold text-primary-700 dark:bg-primary-900/40 dark:text-primary-300">2</span>
+          {{ t('admin.backup.r2Guide.step2.title') }}
+        </h3>
+        <ol class="ml-8 list-decimal space-y-1 text-sm text-gray-600 dark:text-gray-300">
+          <li>{{ t('admin.backup.r2Guide.step2.line1') }}</li>
+          <li>{{ t('admin.backup.r2Guide.step2.line2') }}</li>
+          <li>{{ t('admin.backup.r2Guide.step2.line3') }}</li>
+          <li>{{ t('admin.backup.r2Guide.step2.line4') }}</li>
+        </ol>
+        <div class="mt-2 rounded-lg bg-amber-50 p-3 text-xs text-amber-700 dark:bg-amber-900/20 dark:text-amber-300">
+          {{ t('admin.backup.r2Guide.step2.warning') }}
         </div>
-      </transition>
-    </teleport>
+      </div>
+
+      <!-- Step 3 -->
+      <div class="mb-5">
+        <h3 class="mb-2 flex items-center gap-2 text-sm font-semibold text-gray-900 dark:text-white">
+          <span class="flex h-6 w-6 items-center justify-center rounded-full bg-primary-100 text-xs font-bold text-primary-700 dark:bg-primary-900/40 dark:text-primary-300">3</span>
+          {{ t('admin.backup.r2Guide.step3.title') }}
+        </h3>
+        <p class="ml-8 text-sm text-gray-600 dark:text-gray-300">{{ t('admin.backup.r2Guide.step3.desc') }}</p>
+        <code class="ml-8 mt-1 block rounded bg-gray-100 px-3 py-2 text-xs text-gray-800 dark:bg-dark-700 dark:text-gray-200">https://&lt;{{ t('admin.backup.r2Guide.step3.accountId') }}&gt;.r2.cloudflarestorage.com</code>
+      </div>
+
+      <!-- Step 4: Fill form -->
+      <div class="mb-5">
+        <h3 class="mb-2 flex items-center gap-2 text-sm font-semibold text-gray-900 dark:text-white">
+          <span class="flex h-6 w-6 items-center justify-center rounded-full bg-primary-100 text-xs font-bold text-primary-700 dark:bg-primary-900/40 dark:text-primary-300">4</span>
+          {{ t('admin.backup.r2Guide.step4.title') }}
+        </h3>
+        <div class="ml-8 overflow-hidden rounded-lg border border-gray-200 dark:border-dark-600">
+          <table class="w-full text-sm">
+            <tbody>
+              <tr v-for="(row, i) in r2ConfigRows" :key="i" class="border-b border-gray-100 dark:border-dark-700 last:border-0">
+                <td class="whitespace-nowrap bg-gray-50 px-3 py-2 font-medium text-gray-700 dark:bg-dark-700 dark:text-gray-300">{{ row.field }}</td>
+                <td class="px-3 py-2 text-gray-600 dark:text-gray-400"><code class="text-xs">{{ row.value }}</code></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- Free tier note -->
+      <div class="rounded-lg bg-green-50 p-3 text-xs text-green-700 dark:bg-green-900/20 dark:text-green-300">
+        {{ t('admin.backup.r2Guide.freeTier') }}
+      </div>
+
+      <template #footer>
+        <div class="flex justify-end">
+          <button type="button" class="btn btn-primary btn-sm" @click="showR2Guide = false">{{ t('common.close') }}</button>
+        </div>
+      </template>
+    </BaseDialog>
+
     <!-- 分卷下载链接 -->
-    <teleport to="body">
-      <transition name="modal">
+    <BaseDialog
+      :show="downloadPartsModalOpen"
+      :title="t('admin.backup.actions.downloadParts')"
+      width="normal"
+      :close-on-click-outside="true"
+      @close="closeDownloadParts"
+    >
+      <p class="mb-4 text-sm text-gray-500 dark:text-gray-400">{{ t('admin.backup.actions.downloadPartsHint') }}</p>
+      <div class="space-y-2">
         <div
-          v-if="downloadPartsModalOpen"
-          class="fixed inset-0 z-50 flex items-center justify-center p-4"
-          @mousedown.self="closeDownloadParts"
+          v-for="part in downloadParts"
+          :key="part.index"
+          class="flex items-center justify-between gap-3 rounded-lg border border-gray-200 px-3 py-2 dark:border-dark-600"
         >
-          <div class="fixed inset-0 bg-black/50" @click="closeDownloadParts"></div>
-          <div class="relative max-h-[85vh] w-full max-w-lg overflow-y-auto rounded-xl bg-white p-6 shadow-2xl dark:bg-dark-800">
-            <button
-              type="button"
-              class="absolute right-4 top-4 text-gray-400 hover:text-gray-600 dark:hover:text-gray-200"
-              :aria-label="t('common.close')"
-              @click="closeDownloadParts"
-            >
-              <svg class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" /></svg>
-            </button>
-            <h2 class="mb-1 text-lg font-bold text-gray-900 dark:text-white">{{ t('admin.backup.actions.downloadParts') }}</h2>
-            <p class="mb-4 text-sm text-gray-500 dark:text-gray-400">{{ t('admin.backup.actions.downloadPartsHint') }}</p>
-            <div class="space-y-2">
-              <div
-                v-for="part in downloadParts"
-                :key="part.index"
-                class="flex items-center justify-between gap-3 rounded-lg border border-gray-200 px-3 py-2 dark:border-dark-600"
-              >
-                <span class="text-sm text-gray-700 dark:text-gray-300">
-                  {{ t('admin.backup.actions.partLabel', { index: part.index }) }}
-                  <span class="ml-2 text-xs text-gray-500 dark:text-gray-400">{{ formatSize(part.size_bytes) }}</span>
-                </span>
-                <a :href="part.url" class="btn btn-secondary btn-xs" rel="noopener">
-                  {{ t('admin.backup.actions.download') }}
-                </a>
-              </div>
-            </div>
-            <div class="mt-4 text-right">
-              <button type="button" class="btn btn-primary btn-sm" @click="closeDownloadParts">{{ t('common.close') }}</button>
-            </div>
-          </div>
+          <span class="text-sm text-gray-700 dark:text-gray-300">
+            {{ t('admin.backup.actions.partLabel', { index: part.index }) }}
+            <span class="ml-2 text-xs text-gray-500 dark:text-gray-400">{{ formatSize(part.size_bytes) }}</span>
+          </span>
+          <a :href="part.url" class="btn btn-secondary btn-xs" rel="noopener">
+            {{ t('admin.backup.actions.download') }}
+          </a>
         </div>
-      </transition>
-    </teleport>
+      </div>
+      <template #footer>
+        <div class="flex justify-end">
+          <button type="button" class="btn btn-primary btn-sm" @click="closeDownloadParts">{{ t('common.close') }}</button>
+        </div>
+      </template>
+    </BaseDialog>
+
+    <!-- Masked Password Restore Confirmation Dialog -->
+    <BaseDialog
+      :show="restoreDialog.show"
+      :title="t('admin.backup.actions.restoreTitle')"
+      width="narrow"
+      @close="closeRestoreDialog"
+    >
+      <form id="backup-restore-confirm-form" class="space-y-4" @submit.prevent="submitRestoreDialog">
+        <p class="text-sm text-gray-600 dark:text-gray-300">
+          {{ t(restoreDialog.restartAutomatically ? 'admin.backup.upload.autoRestartConfirm' : 'admin.backup.actions.restoreConfirm') }}
+        </p>
+        <div>
+          <label for="backup-restore-password" class="input-label">
+            {{ t('admin.backup.actions.restorePasswordPrompt') }}
+          </label>
+          <input
+            id="backup-restore-password"
+            v-model="restoreDialog.password"
+            type="password"
+            autocomplete="current-password"
+            class="input w-full"
+            data-testid="backup-restore-password-input"
+            required
+          />
+        </div>
+      </form>
+      <template #footer>
+        <div class="flex justify-end gap-2">
+          <button type="button" class="btn btn-secondary btn-sm" @click="closeRestoreDialog">
+            {{ t('common.cancel') }}
+          </button>
+          <button
+            type="submit"
+            form="backup-restore-confirm-form"
+            class="btn btn-danger btn-sm"
+            data-testid="backup-restore-confirm-btn"
+            :disabled="!restoreDialog.password.trim()"
+          >
+            {{ t('admin.backup.actions.restore') }}
+          </button>
+        </div>
+      </template>
+    </BaseDialog>
+
+    <ConfirmDialog
+      :show="confirmDialog.show"
+      :title="confirmDialog.title"
+      :message="confirmDialog.message"
+      :danger="true"
+      @confirm="executeConfirmDialog"
+      @cancel="closeConfirmDialog"
+    />
+
     <TotpStepUpDialog :controller="backupStepUp" />
 </template>
 
 <script setup lang="ts">
 import { getSiteTimeZone } from '@/utils/siteTimezone'
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { formatBytes } from '@/utils/format'
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { adminAPI } from '@/api'
 import { useAppStore, useAuthStore } from '@/stores'
@@ -471,6 +525,8 @@ import type {
   ImageStorageConfig,
 } from '@/api/admin/backup'
 import { useStepUp, isStepUpBlocked, isStepUpCancelled, stepUpBlockReason } from '@/composables/useStepUp'
+import BaseDialog from '@/components/common/BaseDialog.vue'
+import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import TotpStepUpDialog from '@/components/auth/TotpStepUpDialog.vue'
 import BackupArchiveSettings from '@/components/admin/BackupArchiveSettings.vue'
 
@@ -493,10 +549,76 @@ function reportStepUpBlocked(error: unknown): boolean {
 const localDirectory = ref('')
 const savingLocal = ref(false)
 const restoreFile = ref<File | null>(null)
+const restoreFileInputRef = ref<HTMLInputElement | null>(null)
 const uploadingBackup = ref(false)
 const restoreCompleted = ref(false)
 const automaticRestoreRestart = ref(false)
 const restartingAfterRestore = ref(false)
+
+const confirmDialog = reactive<{
+  show: boolean
+  title: string
+  message: string
+  onConfirm: (() => Promise<void> | void) | null
+}>({
+  show: false,
+  title: '',
+  message: '',
+  onConfirm: null,
+})
+
+function openConfirmDialog(title: string, message: string, onConfirm: () => Promise<void> | void) {
+  confirmDialog.title = title
+  confirmDialog.message = message
+  confirmDialog.onConfirm = onConfirm
+  confirmDialog.show = true
+}
+
+function closeConfirmDialog() {
+  confirmDialog.show = false
+  confirmDialog.onConfirm = null
+}
+
+async function executeConfirmDialog() {
+  const action = confirmDialog.onConfirm
+  closeConfirmDialog()
+  if (action) await action()
+}
+
+const restoreDialog = reactive<{
+  show: boolean
+  backupId: string
+  restartAutomatically: boolean
+  password: string
+}>({
+  show: false,
+  backupId: '',
+  restartAutomatically: false,
+  password: '',
+})
+
+function openRestoreDialog(backupId: string, restartAutomatically = false) {
+  restoreDialog.backupId = backupId
+  restoreDialog.restartAutomatically = restartAutomatically
+  restoreDialog.password = ''
+  restoreDialog.show = true
+}
+
+function closeRestoreDialog() {
+  restoreDialog.show = false
+  restoreDialog.password = ''
+  restoreDialog.backupId = ''
+  restoreDialog.restartAutomatically = false
+}
+
+async function submitRestoreDialog() {
+  const id = restoreDialog.backupId
+  const restartAutomatically = restoreDialog.restartAutomatically
+  const password = restoreDialog.password
+  if (!id || !password.trim()) return
+  closeRestoreDialog()
+  await performRestoreBackup(id, password, restartAutomatically)
+}
 
 function selectRestoreFile(event: Event) {
   restoreFile.value = (event.target as HTMLInputElement).files?.[0] || null
@@ -513,8 +635,17 @@ async function uploadAndRestore() {
   try {
     const record = await backupStepUp.run(() => adminAPI.backup.importLocalBackup(file))
     updateRecordInList(record)
-    if (!record.portable && !window.confirm(t('admin.backup.upload.legacyWarning'))) return
-    await restoreBackup(record.id, true)
+    restoreFile.value = null
+    if (restoreFileInputRef.value) restoreFileInputRef.value.value = ''
+    if (!record.portable) {
+      openConfirmDialog(
+        t('admin.backup.upload.legacyConfirmTitle'),
+        t('admin.backup.upload.legacyWarning'),
+        () => openRestoreDialog(record.id, true),
+      )
+      return
+    }
+    openRestoreDialog(record.id, true)
   } catch (error) {
     if (!isStepUpCancelled(error) && !reportStepUpBlocked(error)) appStore.showError((error as Error)?.message || t('errors.networkError'))
   } finally { uploadingBackup.value = false }
@@ -605,6 +736,12 @@ function cloneArchive(config: BackupMonthlyArchiveConfig): BackupMonthlyArchiveC
   return { ...config, days: [...config.days] }
 }
 const scheduleValidationError = computed(() => {
+  if (scheduleForm.value.enabled) {
+    const fields = scheduleForm.value.cron_expr.trim().split(/\s+/).filter(Boolean)
+    if (fields.length !== 5) {
+      return t('admin.backup.schedule.invalidCron')
+    }
+  }
   const counts = [scheduleForm.value.retain_days, scheduleForm.value.retain_count]
   if (archiveForm.value.enabled) counts.push(archiveForm.value.retain_count)
   if (!counts.every(value => Number.isSafeInteger(value) && value >= 0)) {
@@ -643,6 +780,8 @@ const downloadPartsModalOpen = ref(false)
 // Polling
 const pollingTimer = ref<ReturnType<typeof setInterval> | null>(null)
 const restoringPollingTimer = ref<ReturnType<typeof setInterval> | null>(null)
+let backupPollInFlight = false
+let restorePollInFlight = false
 const MAX_POLL_COUNT = 900
 let disposed = false
 
@@ -650,6 +789,8 @@ function updateRecordInList(updated: BackupRecord) {
   const idx = backups.value.findIndex(r => r.id === updated.id)
   if (idx >= 0) {
     backups.value[idx] = updated
+  } else {
+    backups.value.unshift(updated)
   }
 }
 
@@ -658,14 +799,21 @@ function startPolling(backupId: string) {
   stopPolling()
   let count = 0
   pollingTimer.value = setInterval(async () => {
+    if (disposed) {
+      stopPolling()
+      return
+    }
+    if (backupPollInFlight) return
     if (count++ >= MAX_POLL_COUNT) {
       stopPolling()
       creatingBackup.value = false
       appStore.showWarning(t('admin.backup.operations.backupRunning'))
       return
     }
+    backupPollInFlight = true
     try {
       const record = await adminAPI.backup.getBackup(backupId)
+      if (disposed) return
       updateRecordInList(record)
       if (record.status === 'completed' || record.status === 'failed') {
         stopPolling()
@@ -679,6 +827,8 @@ function startPolling(backupId: string) {
       }
     } catch {
       // 轮询失败时不中断
+    } finally {
+      backupPollInFlight = false
     }
   }, 2000)
 }
@@ -695,14 +845,21 @@ function startRestorePolling(backupId: string) {
   stopRestorePolling()
   let count = 0
   restoringPollingTimer.value = setInterval(async () => {
+    if (disposed) {
+      stopRestorePolling()
+      return
+    }
+    if (restorePollInFlight) return
     if (count++ >= MAX_POLL_COUNT) {
       stopRestorePolling()
       restoringId.value = ''
       appStore.showWarning(t('admin.backup.operations.restoreRunning'))
       return
     }
+    restorePollInFlight = true
     try {
       const record = await adminAPI.backup.getBackup(backupId)
+      if (disposed) return
       updateRecordInList(record)
       if (record.restore_status === 'completed' || record.restore_status === 'failed') {
         stopRestorePolling()
@@ -724,6 +881,8 @@ function startRestorePolling(backupId: string) {
       }
     } catch {
       // 轮询失败时不中断
+    } finally {
+      restorePollInFlight = false
     }
   }, 2000)
 }
@@ -742,15 +901,20 @@ function handleVisibilityChange() {
   } else {
     // 标签页恢复时刷新列表，检查是否仍有活跃操作
     loadBackups().then(() => {
+      if (disposed) return
       const running = backups.value.find(r => r.status === 'running')
       if (running) {
         creatingBackup.value = true
         startPolling(running.id)
+      } else {
+        creatingBackup.value = false
       }
       const restoring = backups.value.find(r => r.restore_status === 'running')
       if (restoring) {
         restoringId.value = restoring.id
         startRestorePolling(restoring.id)
+      } else {
+        restoringId.value = ''
       }
     })
   }
@@ -793,7 +957,7 @@ async function saveS3Config() {
     appStore.showSuccess(t('admin.backup.s3.saved'))
     await loadS3Config()
   } catch (error) {
-    if (isStepUpCancelled(error)) {
+    if (isStepUpCancelled(error) || reportStepUpBlocked(error)) {
       savingS3.value = false
       return
     }
@@ -825,7 +989,7 @@ async function saveImageStorageConfig() {
     appStore.showSuccess(t('admin.backup.imageStorage.saved'))
     await loadImageStorageConfig()
   } catch (error) {
-    if (isStepUpCancelled(error)) {
+    if (isStepUpCancelled(error) || reportStepUpBlocked(error)) {
       savingImageStorage.value = false
       return
     }
@@ -917,11 +1081,15 @@ async function loadBackups() {
 }
 
 async function createBackup() {
+  if (!Number.isSafeInteger(manualExpireDays.value) || manualExpireDays.value < 0) {
+    appStore.showError(t('admin.backup.operations.invalidExpireDays'))
+    return
+  }
   creatingBackup.value = true
   try {
     const record = await backupStepUp.run(() => adminAPI.backup.createBackup({ expire_days: manualExpireDays.value, ...(manualStorage.value === 'local' ? { storage: 'local' as const } : {}) }))
     // 插入到列表顶部
-    backups.value.unshift(record)
+    updateRecordInList(record)
     startPolling(record.id)
   } catch (error: any) {
     if (isStepUpCancelled(error)) {
@@ -932,7 +1100,7 @@ async function createBackup() {
       creatingBackup.value = false
       return
     }
-    if (error?.response?.status === 409) {
+    if (error?.status === 409 || error?.response?.status === 409) {
       appStore.showWarning(t('admin.backup.operations.alreadyInProgress'))
     } else {
       appStore.showError(error?.message || t('errors.networkError'))
@@ -981,10 +1149,7 @@ function closeDownloadParts() {
   downloadParts.value = []
 }
 
-async function restoreBackup(id: string, restartAutomatically = false) {
-  if (!window.confirm(t(restartAutomatically ? 'admin.backup.upload.autoRestartConfirm' : 'admin.backup.actions.restoreConfirm'))) return
-  const password = window.prompt(t('admin.backup.actions.restorePasswordPrompt'))
-  if (!password) return
+async function performRestoreBackup(id: string, password: string, restartAutomatically = false) {
   restoreCompleted.value = false
   automaticRestoreRestart.value = false
   restoringId.value = id
@@ -1008,9 +1173,16 @@ async function restoreBackup(id: string, restartAutomatically = false) {
   }
 }
 
-async function removeBackup(id: string) {
+function requestRemoveBackup(id: string) {
   const archived = !!backups.value.find(record => record.id === id)?.monthly_archive
-  if (!window.confirm(t(archived ? 'admin.backup.archive.deleteConfirm' : 'admin.backup.actions.deleteConfirm'))) return
+  openConfirmDialog(
+    t('admin.backup.actions.deleteTitle'),
+    t(archived ? 'admin.backup.archive.deleteConfirm' : 'admin.backup.actions.deleteConfirm'),
+    () => removeBackup(id, archived),
+  )
+}
+
+async function removeBackup(id: string, archived: boolean) {
   try {
     await adminAPI.backup.deleteBackup(id, archived)
     appStore.showSuccess(t('admin.backup.actions.deleted'))
@@ -1035,9 +1207,7 @@ function statusClass(status: string): string {
 
 function formatSize(bytes: number): string {
   if (!bytes || bytes <= 0) return '-'
-  if (bytes < 1024) return `${bytes} B`
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+  return formatBytes(bytes, 1)
 }
 
 function formatDate(value?: string): string {

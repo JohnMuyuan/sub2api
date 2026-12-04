@@ -33,6 +33,7 @@
             <Toggle
               v-model="ranges[platform].enabled"
               :data-testid="`scheduling-threshold-range-${platform}-enabled`"
+              @update:model-value="saved = false"
             />
           </div>
           <SchedulingThresholdRangeFields
@@ -40,12 +41,14 @@
             v-model="ranges[platform].value"
             class="mt-3"
             :test-id-prefix="`scheduling-threshold-range-${platform}`"
+            @update:model-value="saved = false"
           />
           <SchedulingThresholdWindowRules
             v-model="windowRules[platform]"
             class="mt-4 border-t border-gray-100 pt-3 dark:border-dark-700"
             :platform="platform"
             :test-id-prefix="`scheduling-threshold-window-${platform}`"
+            @update:model-value="saved = false"
           />
         </div>
       </div>
@@ -59,11 +62,12 @@
         {{ t('admin.settings.schedulingThresholdRange.save') }}
       </button>
     </template>
+    <p v-else-if="loading" class="text-sm text-gray-500 dark:text-gray-400">{{ t('common.loading') }}</p>
     <button v-else type="button" class="btn btn-secondary btn-sm" :disabled="loading" @click="load">
       {{ t('admin.settings.schedulingThresholdRange.retry') }}
     </button>
-    <p v-if="error" role="alert" class="mt-2 text-sm text-red-500">{{ error }}</p>
-    <p v-if="saved" role="status" class="mt-2 text-sm text-green-600">
+    <p v-if="error" role="alert" class="mt-2 text-sm text-red-600 dark:text-red-400">{{ error }}</p>
+    <p v-if="saved" role="status" class="mt-2 text-sm text-green-600 dark:text-green-400">
       {{ t('admin.settings.schedulingThresholdRange.saved') }}
     </p>
   </div>
@@ -148,7 +152,7 @@ async function save() {
     }
     const rules = windowRules[platform] ?? {}
     if (!isValidSchedulingThresholdWindowRules(rules)) {
-      error.value = t('admin.settings.schedulingThresholdRange.windowRules.invalid')
+      error.value = `${platform}: ${t('admin.settings.schedulingThresholdRange.windowRules.invalid')}`
       return
     }
     if (Object.keys(rules).length > 0) rulesPayload[platform] = rules

@@ -52,7 +52,7 @@
         </div>
 
         <div v-if="probeError" class="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700 dark:border-red-800/60 dark:bg-red-950/20 dark:text-red-300" data-testid="probe-error">
-          {{ t('admin.accounts.pelicanTest.probe.requestFailed') }}：{{ probeError }}
+          {{ t('admin.accounts.pelicanTest.probe.requestFailed') }}: {{ probeError }}
         </div>
         <div v-if="running" class="flex items-center gap-2 rounded-lg border border-primary-200 bg-primary-50/60 px-3 py-3 text-sm text-primary-700 dark:border-primary-800/60 dark:bg-primary-900/20 dark:text-primary-300">
           <Icon name="refresh" size="sm" class="animate-spin" />
@@ -77,11 +77,11 @@
               <span v-if="result.failure" data-testid="probe-failure" class="text-xs text-gray-500 dark:text-gray-400">{{ failureLabel(result.failure) }}</span>
             </div>
             <span class="text-xs text-gray-500 dark:text-gray-400">
-              {{ t('admin.accounts.pelicanTest.probe.finishedAt') }}：{{ formatDate(result.finished_at) }} · {{ t('admin.accounts.pelicanTest.probe.latency') }} {{ (result.latency_ms / 1000).toFixed(1) }} s
+              {{ t('admin.accounts.pelicanTest.probe.finishedAt') }}: {{ formatDate(result.finished_at) }} · {{ t('admin.accounts.pelicanTest.probe.latency') }} {{ (result.latency_ms / 1000).toFixed(1) }} s
             </span>
           </header>
           <p class="mt-3 text-sm text-gray-800 dark:text-gray-100" data-testid="probe-reason">{{ result.reason }}</p>
-          <pre v-if="result.detail" class="mt-2 max-h-32 overflow-auto whitespace-pre-wrap break-words rounded-md bg-gray-50 p-2 text-xs text-gray-600 dark:bg-dark-900 dark:text-gray-300" data-testid="probe-detail">{{ t('admin.accounts.pelicanTest.probe.detail') }}：{{ result.detail }}</pre>
+          <pre v-if="result.detail" class="mt-2 max-h-32 overflow-auto whitespace-pre-wrap break-words rounded-md bg-gray-50 p-2 text-xs text-gray-600 dark:bg-dark-900 dark:text-gray-300" data-testid="probe-detail">{{ t('admin.accounts.pelicanTest.probe.detail') }}: {{ result.detail }}</pre>
           <dl class="mt-3 grid grid-cols-2 gap-x-4 gap-y-2 text-xs sm:grid-cols-3 lg:grid-cols-6">
             <div>
               <dt class="text-gray-500 dark:text-gray-400">{{ t('admin.accounts.pelicanTest.probe.mintStatus') }}</dt>
@@ -201,7 +201,7 @@
         <PelicanPromptMode :model-value="promptMode" @update:model-value="selectPromptMode" :disabled="running || preparingQuestion" />
         <template v-if="promptMode === 'random'">
           <button type="button" class="btn btn-secondary" data-testid="pelican-next-round" :disabled="running || preparingQuestion" @click="prepareQuestion">{{ t('pelicanTests.questionBank.next') }}</button>
-          <p v-if="questionError" role="alert">{{ questionError }}</p>
+          <p v-if="questionError" role="alert" class="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-800/60 dark:bg-red-950/20 dark:text-red-300">{{ questionError }}</p>
           <PelicanQuestionSnapshot v-if="questionSnapshot" :question="questionSnapshot.pelican_question" :actual-prompt="questionSnapshot.actual_prompt" />
         </template>
       </template>
@@ -275,6 +275,8 @@
           <Input
             v-model="parallelCount"
             type="number"
+            min="1"
+            max="8"
             :label="t('admin.accounts.pelicanTest.parallel')"
             :disabled="running"
             :hint="t('admin.accounts.pelicanTest.parallelHint')"
@@ -301,8 +303,7 @@
           </button>
           <button
             type="button"
-            class="rounded-md px-3 py-1.5 text-sm font-medium transition-colors"
-            :class="activeTab === 'history' ? 'bg-primary-100 text-primary-700 dark:bg-primary-900/40 dark:text-primary-300' : 'text-gray-500 hover:bg-gray-100 dark:text-gray-400 dark:hover:bg-dark-700'"
+            class="rounded-md px-3 py-1.5 text-sm font-medium text-gray-500 transition-colors hover:bg-gray-100 dark:text-gray-400 dark:hover:bg-dark-700"
             data-testid="open-records"
             @click="recordsView = 'account'"
           >
@@ -323,30 +324,6 @@
         :pelican-config="{ question_kind: questionKind, prompt_mode: promptMode, prompt, delivery_contract: isCustomKind ? customContract.trim() : undefined, reasoning_effort: reasoningEffort, parallel_count: Number(parallelCount) }"
         :custom-questions="customQuestions"
         :disabled="running" @preview="previewScheduled" @history="scheduledRecords = $event" />
-      <div v-else-if="activeTab === 'history'" class="space-y-2">
-        <button v-for="result in scheduledRecords" :key="`scheduled-${result.id}`" type="button"
-          class="flex w-full items-center justify-between rounded-lg border border-gray-200 px-3 py-2 text-left transition-colors hover:border-primary-300 hover:bg-primary-50/50 dark:border-dark-600 dark:hover:border-primary-700 dark:hover:bg-primary-900/10"
-          @click="previewScheduled(result)">
-          <span class="min-w-0">
-            <span class="block truncate text-sm font-medium text-gray-800 dark:text-gray-100">
-              {{ t('admin.accounts.pelicanTest.sourceScheduled') }} · {{ result.pelican_config?.model_id || modelId }} / {{ result.pelican_config?.reasoning_effort || reasoningEffort }}
-            </span>
-            <span class="mt-0.5 block text-xs text-gray-500 dark:text-gray-400">
-              {{ formatDate(result.started_at) }} · {{ t('admin.accounts.pelicanTest.duration') }} {{ (result.latency_ms / 1000).toFixed(1) }} s
-            </span>
-          </span>
-          <span class="text-xs" :class="scheduledStatus(result).class">{{ scheduledStatus(result).label }}</span>
-        </button>
-        <div v-for="record in records" :key="record.id" class="flex w-full items-center justify-between rounded-lg border border-gray-200 px-3 py-2 text-left dark:border-dark-600">
-          <button type="button" class="min-w-0 text-left" @click="loadRecord(record)">
-            <span class="block truncate text-sm font-medium text-gray-800 dark:text-gray-100">{{ t('admin.accounts.pelicanTest.sourceManual') }} · {{ record.modelId }} / {{ record.reasoningEffort }}</span>
-            <span class="mt-0.5 block text-xs text-gray-500 dark:text-gray-400">{{ formatDate(record.createdAt) }} · {{ record.runs.length }} {{ t('admin.accounts.pelicanTest.outputs') }}</span>
-          </button>
-        </div>
-        <div v-if="scheduledRecords.length === 0 && records.length === 0" class="rounded-lg border border-dashed border-gray-300 py-10 text-center text-sm text-gray-500 dark:border-dark-600 dark:text-gray-400">
-          {{ t('admin.accounts.pelicanTest.noHistory') }}
-        </div>
-      </div>
 
       <div v-else>
         <div v-if="runs.length === 0" class="rounded-lg border border-dashed border-gray-300 py-10 text-center text-sm text-gray-500 dark:border-dark-600 dark:text-gray-400">
@@ -371,8 +348,8 @@
             </header>
             <div class="space-y-1 px-3 py-2 text-xs text-gray-500 dark:text-gray-400" data-testid="run-metadata">
               <div>{{ t(run.source === 'scheduled' ? 'admin.accounts.pelicanTest.sourceScheduled' : 'admin.accounts.pelicanTest.sourceManual') }} · {{ run.modelId || '—' }} / {{ run.reasoningEffort || '—' }}</div>
-              <div>{{ t('admin.accounts.pelicanTest.generatedAt') }}：{{ run.startedAt ? formatDate(run.startedAt) : '—' }}</div>
-              <div>{{ t('admin.accounts.pelicanTest.duration') }}：{{ run.durationMs == null ? '—' : `${(run.durationMs / 1000).toFixed(1)} s` }}</div>
+              <div>{{ t('admin.accounts.pelicanTest.generatedAt') }}: {{ run.startedAt ? formatDate(run.startedAt) : '—' }}</div>
+              <div>{{ t('admin.accounts.pelicanTest.duration') }}: {{ run.durationMs == null ? '—' : `${(run.durationMs / 1000).toFixed(1)} s` }}</div>
             </div>
             <div v-if="run.html" class="aspect-[4/3] bg-white dark:bg-white">
               <iframe :srcdoc="run.html" class="h-full w-full border-0" sandbox="allow-scripts" referrerpolicy="no-referrer" :title="`${t('admin.accounts.pelicanTest.output')} ${index + 1}`"></iframe>
@@ -420,10 +397,10 @@ import {
   questionContract,
   questionPrompt,
   stateProbeVerdict,
-  STATE_PROBE_QUESTION,
   type IntelligenceQuestion,
   type StateProbeVerdict
 } from '@/utils/intelligenceTest'
+import { getSiteTimeZone } from '@/utils/siteTimezone'
 import { useI18n } from 'vue-i18n'
 import { extractPelicanHtml as extractHtml } from '@/utils/pelicanHtml'
 import BaseDialog from '@/components/common/BaseDialog.vue'
@@ -550,15 +527,18 @@ const modelOptions = computed(() => {
   return Array.from(models, ([id, name]) => ({ value: id, label: name && name !== id ? `${id} (${name})` : id }))
 })
 const parallelCount = ref<string | number>(1)
-const activeTab = ref<'results' | 'history' | 'schedule'>('results')
+const activeTab = ref<'results' | 'schedule'>('results')
 const running = ref(false)
 const viewingScheduled = ref(false)
 // Test records open as this account's window over the dialog; every account's page is one step further.
 const recordsView = ref<'account' | 'all' | null>(null)
 const runs = ref<TestRun[]>([])
+const savedManualRuns = ref<TestRun[]>([])
 const records = ref<TestRecord[]>([])
 const scheduledRecords = ref<ScheduledTestResult[]>([])
 const controllers = new Map<string, AbortController>()
+const downloadTimers = new Set<ReturnType<typeof setTimeout>>()
+let testRunToken = 0
 const testMode = ref<TestMode>('question')
 const probeResults = ref<OpenAICodexStateProbeResult[]>([])
 const probeError = ref('')
@@ -767,10 +747,11 @@ async function loadReasoning() {
   const token = ++reasoningLoadToken
   try {
     const result = await getModelReasoning(props.account.id, modelId.value.trim())
-    if (token !== reasoningLoadToken) return
+    if (token !== reasoningLoadToken || !props.show) return
     reasoningLevels.value = result.supported_reasoning_levels.length > 0 ? result.supported_reasoning_levels : ['none']
     reasoningEffort.value = reasoningLevels.value.includes(result.default_reasoning_level) ? result.default_reasoning_level : reasoningLevels.value[0]
   } catch {
+    if (token !== reasoningLoadToken || !props.show) return
     reasoningLevels.value = ['low', 'medium', 'high']
     if (!reasoningLevels.value.includes(reasoningEffort.value)) reasoningEffort.value = 'medium'
   }
@@ -791,16 +772,6 @@ function verdictStyle(verdict: OpenAICodexStateVerdict) {
   if (verdict === 'healthy') return { badge: 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300', border: 'border-emerald-300 dark:border-emerald-700' }
   if (verdict === 'degraded') return { badge: 'bg-red-100 text-red-700 dark:bg-red-900/40 dark:text-red-300', border: 'border-red-300 dark:border-red-700' }
   return { badge: 'bg-gray-100 text-gray-700 dark:bg-dark-700 dark:text-gray-300', border: 'border-gray-300 dark:border-dark-500' }
-}
-
-function scheduledStatus(result: ScheduledTestResult) {
-  const verdict = stateProbeVerdict(result)
-  if (verdict === 'healthy') return { label: verdictLabel(verdict), class: 'text-emerald-600' }
-  if (verdict === 'degraded') return { label: verdictLabel(verdict), class: 'text-red-500' }
-  if (verdict) return { label: verdictLabel(verdict), class: 'text-gray-500' }
-  return result.status === 'success'
-    ? { label: t('admin.accounts.pelicanTest.success'), class: 'text-emerald-600' }
-    : { label: t('admin.accounts.pelicanTest.failed'), class: 'text-red-500' }
 }
 
 function failureLabel(failure: string) {
@@ -847,37 +818,27 @@ function saveRecords() {
 }
 
 function formatDate(value: string) {
-  return new Intl.DateTimeFormat(undefined, { dateStyle: 'short', timeStyle: 'medium' }).format(new Date(value))
-}
-
-
-function editSchedule(config: PelicanTestConfig, model: string) {
-  if (running.value) return
-  modelId.value = model
-  // Server-generated questions belong to quality rules, not manual test inputs.
-  if (config.question_kind === STATE_PROBE_QUESTION || config.question_kind === 'random_reasoning' || config.question_kind === 'ciallo') return
-  questionKind.value = config.question_kind || 'pelican'
-  selectedQuestionKey.value = isCustomQuestionKind(questionKind.value) ? 'custom' : questionKind.value
-  prompt.value = config.prompt
-  customContract.value = isCustomQuestionKind(questionKind.value) ? (config.delivery_contract || '') : ''
-  promptMode.value = config.prompt_mode || 'custom'
-  questionSnapshot.value = config.pelican_question ? JSON.parse(JSON.stringify(config)) : null
-  modelId.value = model
-  reasoningEffort.value = config.reasoning_effort
-  parallelCount.value = config.parallel_count
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return value || '—'
+  return new Intl.DateTimeFormat(undefined, { dateStyle: 'short', timeStyle: 'medium', timeZone: getSiteTimeZone() }).format(date)
 }
 
 function openManualResults() {
   if (running.value) return
-  viewingScheduled.value = false
-  runs.value = []
+  if (viewingScheduled.value) {
+    viewingScheduled.value = false
+    runs.value = savedManualRuns.value
+    savedManualRuns.value = []
+  }
   activeTab.value = 'results'
 }
 
 function previewScheduled(result: ScheduledTestResult) {
   if (running.value) return
+  if (!viewingScheduled.value) {
+    savedManualRuns.value = runs.value
+  }
   const config = result.pelican_config
-  if (config) editSchedule(config, config.model_id || modelId.value)
   const html = isTextAnswerKind(config?.question_kind) ? '' : extractHtml(result.response_text)
   runs.value = [{ id: `scheduled-${result.id}`, questionKind: config?.question_kind || 'pelican', verdict: stateProbeVerdict(result) ?? undefined, status: result.status === 'success' ? 'success' : 'error', output: result.response_text, html, error: result.error_message,
     source: 'scheduled', startedAt: result.started_at, finishedAt: result.finished_at,
@@ -902,10 +863,18 @@ function loadRecord(record: TestRecord) {
   activeTab.value = 'results'
 }
 
-function handleClose() {
+defineExpose({ loadRecord })
+
+function abortAllRequests() {
+  testRunToken++
   for (const controller of controllers.values()) controller.abort()
   controllers.clear()
   running.value = false
+  preparingQuestion.value = false
+}
+
+function handleClose() {
+  abortAllRequests()
   emit('close')
 }
 
@@ -994,7 +963,9 @@ async function startOne(run: TestRun, round: ManualRound) {
 
 async function startTest() {
   if (running.value || !props.account || !canStart.value || questionKind.value === 'ciallo') return
+  const runToken = ++testRunToken
   viewingScheduled.value = false
+  savedManualRuns.value = []
   const question = promptMode.value === 'random' ? questionSnapshot.value?.pelican_question : undefined
   const round: ManualRound = {
     accountId: props.account.id, questionKind: questionKind.value,
@@ -1020,6 +991,7 @@ async function startTest() {
   activeTab.value = 'results'
   running.value = true
   await Promise.all(runs.value.map((run) => startOne(run, round)))
+  if (runToken !== testRunToken) return
   running.value = false
   if (props.account?.id !== round.accountId || !props.show) return
   const record: TestRecord = {
@@ -1059,33 +1031,56 @@ async function startProbe() {
   }
 }
 
-function downloadHtml(run: TestRun) {
+function downloadHtml(run: TestRun, suffix?: string) {
   const text = isTextAnswerKind(run.questionKind)
   const content = text ? run.output : run.html || extractHtml(run.output)
   if (!content) return
   const url = URL.createObjectURL(new Blob([content], { type: text ? 'text/plain;charset=utf-8' : 'text/html;charset=utf-8' }))
   const link = document.createElement('a')
   link.href = url
-  link.download = `intelligence-test-${new Date().toISOString().replace(/[:.]/g, '-')}.${text ? 'txt' : 'html'}`
+  const tag = suffix ? `-${suffix}` : ''
+  link.download = `intelligence-test-${new Date().toISOString().replace(/[:.]/g, '-')}${tag}.${text ? 'txt' : 'html'}`
   link.click()
-  URL.revokeObjectURL(url)
+  const revokeTimer = setTimeout(() => {
+    downloadTimers.delete(revokeTimer)
+    URL.revokeObjectURL(url)
+  }, 1000)
+  downloadTimers.add(revokeTimer)
 }
 
 function downloadAll() {
-  runs.value.filter((run) => run.output).forEach((run) => downloadHtml(run))
+  const downloadable = runs.value.filter((run) => run.output)
+  downloadable.forEach((run, index) => {
+    const suffix = downloadable.length > 1 ? String(index + 1) : undefined
+    if (index === 0) {
+      downloadHtml(run, suffix)
+      return
+    }
+    const timer = setTimeout(() => {
+      downloadTimers.delete(timer)
+      downloadHtml(run, suffix)
+    }, index * 150)
+    downloadTimers.add(timer)
+  })
 }
 
-onBeforeUnmount(() => { for (const controller of controllers.values()) controller.abort() })
+onBeforeUnmount(() => {
+  abortAllRequests()
+  for (const timer of downloadTimers) clearTimeout(timer)
+  downloadTimers.clear()
+})
 
-watch(modelId, () => { if (props.show) loadReasoning() })
+watch(modelId, () => { if (props.show) void loadReasoning() })
 
 watch(() => [props.show, props.account?.id] as const, ([show]) => {
   // The records window never outlives the dialog or carries over to another account.
   recordsView.value = null
+  abortAllRequests()
   if (show) {
     readRecords()
     activeTab.value = 'results'
     viewingScheduled.value = false
+    savedManualRuns.value = []
     scheduledRecords.value = []
     questionKind.value = 'candy'
     selectedQuestionKey.value = 'candy'
@@ -1099,20 +1094,17 @@ watch(() => [props.show, props.account?.id] as const, ([show]) => {
     questionSnapshot.value = null
     questionError.value = ''
     prompt.value = questionPrompt('candy')
+    const modelChanged = modelId.value !== defaultModel.value
     modelId.value = defaultModel.value
     reasoningEffort.value = 'medium'
     parallelCount.value = 1
     runs.value = []
-    controllers.get(PROBE_CONTROLLER_KEY)?.abort()
     testMode.value = 'question'
     probeResults.value = []
     probeError.value = ''
     void loadCustomQuestions()
     void loadModels()
-    void loadReasoning()
-  } else {
-    for (const controller of controllers.values()) controller.abort()
-    controllers.clear()
+    if (!modelChanged) void loadReasoning()
   }
 }, { immediate: true })
 </script>

@@ -6,6 +6,7 @@
       <label v-for="mode in modes" :key="mode.value" class="flex items-center gap-2 text-sm">
         <input
           type="radio"
+          :name="radioGroupName"
           :value="mode.value"
           :checked="modelValue.mode === mode.value"
           :data-testid="`account-window-prime-mode-${mode.value}`"
@@ -24,8 +25,9 @@
         test-id="account-window-prime-model"
         @update:model-value="emitConfig({ model: $event })"
       />
-      <label class="input-label mt-3">{{ t('admin.settings.windowPrime.prompts') }}</label>
+      <label :for="promptsInputId" class="input-label mt-3">{{ t('admin.settings.windowPrime.prompts') }}</label>
       <textarea
+        :id="promptsInputId"
         v-model="promptsText"
         rows="3"
         class="input"
@@ -34,7 +36,7 @@
         @input="emitConfig({ prompts: splitWindowPrimePrompts(promptsText) })"
       />
       <p class="input-hint">{{ t('admin.settings.windowPrime.promptsHint') }}</p>
-      <p v-if="!isValidWindowPrimePrompts(modelValue.prompts)" role="alert" class="text-xs text-red-500">
+      <p v-if="!isValidWindowPrimePrompts(modelValue.prompts)" role="alert" class="text-xs text-red-600 dark:text-red-400">
         {{ t('admin.settings.windowPrime.invalid') }}
       </p>
     </template>
@@ -61,6 +63,9 @@ const props = defineProps<{
 const emit = defineEmits<{ (e: 'update:modelValue', value: AccountWindowPrimeConfig): void }>()
 
 const { t } = useI18n()
+const instanceId = Math.random().toString(36).slice(2, 9)
+const radioGroupName = `account-window-prime-mode-${instanceId}`
+const promptsInputId = `account-window-prime-prompts-${instanceId}`
 const modes: Array<{ value: WindowPrimeMode; label: string }> = [
   { value: 'inherit', label: 'admin.settings.windowPrime.account.modeInherit' },
   { value: 'on', label: 'admin.settings.windowPrime.account.modeOn' },
@@ -80,14 +85,19 @@ watch(
 
 const upstreamModels = ref<string[]>([])
 const modelsLoadFailed = ref(false)
+let loadSeq = 0
 
 async function loadUpstreamModels(accountId: number | undefined) {
+  const seq = ++loadSeq
   upstreamModels.value = []
   modelsLoadFailed.value = false
   if (!accountId) return
   try {
-    upstreamModels.value = (await getAvailableModels(accountId)).map((model) => model.id)
+    const models = await getAvailableModels(accountId)
+    if (seq !== loadSeq) return
+    upstreamModels.value = models.map((model) => model.id)
   } catch {
+    if (seq !== loadSeq) return
     modelsLoadFailed.value = true
   }
 }

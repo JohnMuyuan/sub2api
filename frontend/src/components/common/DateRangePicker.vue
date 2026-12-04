@@ -2,6 +2,8 @@
   <div class="relative" ref="containerRef">
     <button
       type="button"
+      :aria-expanded="isOpen"
+      aria-haspopup="dialog"
       @click="toggle"
       :class="['date-picker-trigger', isOpen && 'date-picker-trigger-open']"
     >
@@ -21,12 +23,13 @@
     </button>
 
     <Transition name="date-picker-dropdown">
-      <div v-if="isOpen" class="date-picker-dropdown">
+      <div v-if="isOpen" role="dialog" class="date-picker-dropdown">
         <!-- Quick presets -->
         <div class="date-picker-presets">
           <button
             v-for="preset in visiblePresets"
             :key="preset.value"
+            type="button"
             @click="selectPreset(preset)"
             :class="['date-picker-preset', isPresetActive(preset) && 'date-picker-preset-active']"
           >
@@ -39,8 +42,9 @@
         <!-- Custom date range inputs -->
         <div class="date-picker-custom">
           <div class="date-picker-field">
-            <label class="date-picker-label">{{ t('dates.startDate') }}</label>
+            <label :for="startInputId" class="date-picker-label">{{ t('dates.startDate') }}</label>
             <input
+              :id="startInputId"
               type="date"
               v-model="startDateInput"
               :max="endDateInput || tomorrow()"
@@ -48,12 +52,13 @@
               @change="onDateChange"
             />
           </div>
-          <div class="date-picker-separator">
+          <div class="date-picker-separator" aria-hidden="true">
             <Icon name="arrowRight" size="sm" class="text-gray-400" />
           </div>
           <div class="date-picker-field">
-            <label class="date-picker-label">{{ t('dates.endDate') }}</label>
+            <label :for="endInputId" class="date-picker-label">{{ t('dates.endDate') }}</label>
             <input
+              :id="endInputId"
               type="date"
               v-model="endDateInput"
               :min="startDateInput"
@@ -66,7 +71,7 @@
 
         <!-- Apply button -->
         <div class="date-picker-actions">
-          <button @click="apply" class="date-picker-apply">
+          <button type="button" :disabled="!isValidRange" @click="apply" class="date-picker-apply">
             {{ t('dates.apply') }}
           </button>
         </div>
@@ -108,6 +113,10 @@ const props = withDefaults(defineProps<Props>(), {
 const emit = defineEmits<Emits>()
 
 const { t, locale } = useI18n()
+
+const pickerInstanceId = Math.random().toString(36).slice(2, 9)
+const startInputId = `date-range-start-${pickerInstanceId}`
+const endInputId = `date-range-end-${pickerInstanceId}`
 
 const isOpen = ref(false)
 const containerRef = ref<HTMLElement | null>(null)
@@ -288,10 +297,17 @@ const toggle = () => {
   isOpen.value = !isOpen.value
 }
 
+const isValidRange = computed(() => {
+  const start = startDateInput.value.trim()
+  const end = endDateInput.value.trim()
+  return Boolean(start && end && start <= end)
+})
+
 const apply = () => {
   if (props.showLast24Hours && props.rolling24Hours && activePreset.value === 'last24Hours') {
     selectPreset(presets.find(preset => preset.value === 'last24Hours')!)
   }
+  if (!isValidRange.value) return
   emit('update:startDate', localStartDate.value)
   emit('update:endDate', localEndDate.value)
   emit('change', {
@@ -380,7 +396,7 @@ onUnmounted(() => {
   @apply border border-gray-200 dark:border-dark-700;
   @apply shadow-lg shadow-black/10 dark:shadow-black/30;
   @apply overflow-hidden;
-  @apply min-w-[320px];
+  @apply max-w-[calc(100vw-2rem)] min-w-[280px] sm:min-w-[320px];
 }
 
 .date-picker-presets {
@@ -404,7 +420,7 @@ onUnmounted(() => {
 }
 
 .date-picker-custom {
-  @apply flex items-end gap-2 p-3;
+  @apply flex flex-col items-stretch gap-2 p-3 sm:flex-row sm:items-end;
 }
 
 .date-picker-field {
@@ -433,7 +449,7 @@ onUnmounted(() => {
 }
 
 .date-picker-separator {
-  @apply flex items-center justify-center pb-1;
+  @apply hidden items-center justify-center pb-1 sm:flex;
 }
 
 .date-picker-actions {
@@ -444,6 +460,7 @@ onUnmounted(() => {
   @apply rounded-lg px-4 py-1.5 text-sm font-medium;
   @apply bg-primary-600 text-white;
   @apply hover:bg-primary-700;
+  @apply disabled:cursor-not-allowed disabled:opacity-50;
   @apply transition-colors duration-150;
 }
 

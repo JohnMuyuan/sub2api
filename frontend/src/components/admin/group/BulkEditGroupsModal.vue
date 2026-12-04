@@ -125,9 +125,9 @@
           />
         </div>
 
-        <div
+        <fieldset
+          :disabled="!enableAccounts"
           :class="!enableAccounts && 'pointer-events-none opacity-50'"
-          :aria-disabled="!enableAccounts"
           class="grid grid-cols-1 gap-4 md:grid-cols-2"
         >
           <!-- Add Accounts Picker -->
@@ -142,7 +142,7 @@
                 class="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2 py-0.5 text-xs font-medium text-emerald-800 dark:bg-emerald-900/30 dark:text-emerald-300"
               >
                 {{ accountNames[id] || `#${id}` }}
-                <button type="button" @click="toggleAddAccountId(id)">
+                <button type="button" :aria-label="`${t('common.delete')} ${accountNames[id] || `#${id}`}`" @click="toggleAddAccountId(id)">
                   <Icon name="x" size="xs" />
                 </button>
               </span>
@@ -161,10 +161,10 @@
               @focus="ensureAddLoaded"
             />
             <div class="max-h-40 divide-y divide-gray-100 overflow-y-auto rounded border border-gray-200 bg-white dark:divide-dark-700 dark:border-dark-600 dark:bg-dark-800">
-              <div v-if="loadingAdd" class="px-2 py-3 text-center text-xs text-gray-400">
+              <div v-if="loadingAdd" class="px-2 py-3 text-center text-xs text-gray-500">
                 {{ t('common.loading') }}
               </div>
-              <div v-else-if="addResults.length === 0" class="px-2 py-3 text-center text-xs text-gray-400">
+              <div v-else-if="addResults.length === 0" class="px-2 py-3 text-center text-xs text-gray-500">
                 {{ t('admin.groups.accountManager.noCandidates') }}
               </div>
               <label
@@ -174,16 +174,39 @@
               >
                 <input
                   type="checkbox"
-                  :checked="addAccountIds.includes(acc.id)"
+                  :checked="addAccountIdSet.has(acc.id)"
                   class="h-3.5 w-3.5 rounded border-gray-300 text-emerald-600 focus:ring-emerald-500"
                   @change="toggleAddAccount(acc)"
                 />
                 <span class="min-w-0 flex-1 truncate text-gray-800 dark:text-gray-200">{{ acc.name }}</span>
-                <span class="shrink-0 font-mono text-[10px] text-gray-400">#{{ acc.id }}</span>
+                <span class="shrink-0 font-mono text-[10px] text-gray-500">#{{ acc.id }}</span>
                 <span class="shrink-0 rounded bg-gray-100 px-1 py-0.5 text-[10px] text-gray-500 dark:bg-dark-600 dark:text-gray-400">
                   {{ acc.platform }}
                 </span>
               </label>
+            </div>
+            <div v-if="addTotal > BULK_ACCOUNT_PAGE_SIZE" class="flex items-center justify-between text-[11px] text-gray-500 dark:text-gray-400">
+              <span>{{ addPage }} / {{ addTotalPages }} ({{ addTotal }})</span>
+              <div class="flex gap-1">
+                <button
+                  type="button"
+                  class="rounded border border-gray-200 px-1.5 py-0.5 hover:bg-gray-50 disabled:opacity-40 dark:border-dark-600 dark:hover:bg-dark-700"
+                  :aria-label="t('pagination.previous')"
+                  :disabled="addPage <= 1 || loadingAdd"
+                  @click="goAddPage(addPage - 1)"
+                >
+                  <Icon name="chevronLeft" size="xs" />
+                </button>
+                <button
+                  type="button"
+                  class="rounded border border-gray-200 px-1.5 py-0.5 hover:bg-gray-50 disabled:opacity-40 dark:border-dark-600 dark:hover:bg-dark-700"
+                  :aria-label="t('pagination.next')"
+                  :disabled="addPage >= addTotalPages || loadingAdd"
+                  @click="goAddPage(addPage + 1)"
+                >
+                  <Icon name="chevronRight" size="xs" />
+                </button>
+              </div>
             </div>
           </div>
 
@@ -199,7 +222,7 @@
                 class="inline-flex items-center gap-1 rounded-full bg-red-100 px-2 py-0.5 text-xs font-medium text-red-800 dark:bg-red-900/30 dark:text-red-300"
               >
                 {{ accountNames[id] || `#${id}` }}
-                <button type="button" @click="toggleRemoveAccountId(id)">
+                <button type="button" :aria-label="`${t('common.delete')} ${accountNames[id] || `#${id}`}`" @click="toggleRemoveAccountId(id)">
                   <Icon name="x" size="xs" />
                 </button>
               </span>
@@ -218,10 +241,10 @@
               @focus="ensureRemoveLoaded"
             />
             <div class="max-h-40 divide-y divide-gray-100 overflow-y-auto rounded border border-gray-200 bg-white dark:divide-dark-700 dark:border-dark-600 dark:bg-dark-800">
-              <div v-if="loadingRemove" class="px-2 py-3 text-center text-xs text-gray-400">
+              <div v-if="loadingRemove" class="px-2 py-3 text-center text-xs text-gray-500">
                 {{ t('common.loading') }}
               </div>
-              <div v-else-if="removeResults.length === 0" class="px-2 py-3 text-center text-xs text-gray-400">
+              <div v-else-if="removeResults.length === 0" class="px-2 py-3 text-center text-xs text-gray-500">
                 {{ t('admin.groups.accountManager.noCandidates') }}
               </div>
               <label
@@ -231,19 +254,42 @@
               >
                 <input
                   type="checkbox"
-                  :checked="removeAccountIds.includes(acc.id)"
+                  :checked="removeAccountIdSet.has(acc.id)"
                   class="h-3.5 w-3.5 rounded border-gray-300 text-red-600 focus:ring-red-500"
                   @change="toggleRemoveAccount(acc)"
                 />
                 <span class="min-w-0 flex-1 truncate text-gray-800 dark:text-gray-200">{{ acc.name }}</span>
-                <span class="shrink-0 font-mono text-[10px] text-gray-400">#{{ acc.id }}</span>
+                <span class="shrink-0 font-mono text-[10px] text-gray-500">#{{ acc.id }}</span>
                 <span class="shrink-0 rounded bg-gray-100 px-1 py-0.5 text-[10px] text-gray-500 dark:bg-dark-600 dark:text-gray-400">
                   {{ acc.platform }}
                 </span>
               </label>
             </div>
+            <div v-if="removeTotal > BULK_ACCOUNT_PAGE_SIZE" class="flex items-center justify-between text-[11px] text-gray-500 dark:text-gray-400">
+              <span>{{ removePage }} / {{ removeTotalPages }} ({{ removeTotal }})</span>
+              <div class="flex gap-1">
+                <button
+                  type="button"
+                  class="rounded border border-gray-200 px-1.5 py-0.5 hover:bg-gray-50 disabled:opacity-40 dark:border-dark-600 dark:hover:bg-dark-700"
+                  :aria-label="t('pagination.previous')"
+                  :disabled="removePage <= 1 || loadingRemove"
+                  @click="goRemovePage(removePage - 1)"
+                >
+                  <Icon name="chevronLeft" size="xs" />
+                </button>
+                <button
+                  type="button"
+                  class="rounded border border-gray-200 px-1.5 py-0.5 hover:bg-gray-50 disabled:opacity-40 dark:border-dark-600 dark:hover:bg-dark-700"
+                  :aria-label="t('pagination.next')"
+                  :disabled="removePage >= removeTotalPages || loadingRemove"
+                  @click="goRemovePage(removePage + 1)"
+                >
+                  <Icon name="chevronRight" size="xs" />
+                </button>
+              </div>
+            </div>
           </div>
-        </div>
+        </fieldset>
       </div>
 
       <!-- Partial Failure Report -->
@@ -308,8 +354,10 @@ const props = withDefaults(defineProps<{
 
 const emit = defineEmits<{
   close: []
-  success: []
+  success: [failedGroupIds?: number[]]
 }>()
+
+const BULK_ACCOUNT_PAGE_SIZE = 20
 
 const { t } = useI18n()
 const appStore = useAppStore()
@@ -323,15 +371,23 @@ const loadingCandidates = ref(false)
 const enableAccounts = ref(false)
 const addAccountIds = ref<number[]>([])
 const removeAccountIds = ref<number[]>([])
+const addAccountIdSet = computed(() => new Set(addAccountIds.value))
+const removeAccountIdSet = computed(() => new Set(removeAccountIds.value))
 const accountNames = ref<Record<number, string>>({})
 
 const addSearch = ref('')
 const addResults = ref<AccountListItem[]>([])
+const addPage = ref(1)
+const addTotal = ref(0)
+const addTotalPages = computed(() => Math.max(1, Math.ceil(addTotal.value / BULK_ACCOUNT_PAGE_SIZE)))
 const loadingAdd = ref(false)
 const addLoadedOnce = ref(false)
 
 const removeSearch = ref('')
 const removeResults = ref<AccountListItem[]>([])
+const removePage = ref(1)
+const removeTotal = ref(0)
+const removeTotalPages = computed(() => Math.max(1, Math.ceil(removeTotal.value / BULK_ACCOUNT_PAGE_SIZE)))
 const loadingRemove = ref(false)
 const removeLoadedOnce = ref(false)
 
@@ -341,6 +397,8 @@ const failedResults = ref<BulkUpdateGroupResultItem[]>([])
 let addTimer: ReturnType<typeof setTimeout> | null = null
 let removeTimer: ReturnType<typeof setTimeout> | null = null
 let candSeq = 0
+let addSeq = 0
+let removeSeq = 0
 
 const selectedPlatforms = computed(() =>
   Array.from(new Set(props.selectedGroups.map((g) => g.platform).filter(Boolean))),
@@ -416,37 +474,57 @@ const loadMergedCandidates = async () => {
 }
 
 const loadAddAccounts = async () => {
+  const current = ++addSeq
   loadingAdd.value = true
   addLoadedOnce.value = true
   try {
-    const res = await adminAPI.accounts.list(1, 20, {
+    const res = await adminAPI.accounts.list(addPage.value, BULK_ACCOUNT_PAGE_SIZE, {
       platform: commonConcretePlatform.value,
       search: addSearch.value.trim() || undefined,
       lite: 'true',
     })
+    if (addSeq !== current) return
     addResults.value = res?.items || []
+    addTotal.value = res?.total || 0
   } catch {
+    if (addSeq !== current) return
     addResults.value = []
+    addTotal.value = 0
   } finally {
-    loadingAdd.value = false
+    if (addSeq === current) loadingAdd.value = false
   }
 }
 
 const loadRemoveAccounts = async () => {
+  const current = ++removeSeq
   loadingRemove.value = true
   removeLoadedOnce.value = true
   try {
-    const res = await adminAPI.accounts.list(1, 20, {
+    const res = await adminAPI.accounts.list(removePage.value, BULK_ACCOUNT_PAGE_SIZE, {
       platform: commonConcretePlatform.value,
       search: removeSearch.value.trim() || undefined,
       lite: 'true',
     })
+    if (removeSeq !== current) return
     removeResults.value = res?.items || []
+    removeTotal.value = res?.total || 0
   } catch {
+    if (removeSeq !== current) return
     removeResults.value = []
+    removeTotal.value = 0
   } finally {
-    loadingRemove.value = false
+    if (removeSeq === current) loadingRemove.value = false
   }
+}
+
+const goAddPage = (page: number) => {
+  addPage.value = page
+  loadAddAccounts()
+}
+
+const goRemovePage = (page: number) => {
+  removePage.value = page
+  loadRemoveAccounts()
 }
 
 const ensureAddLoaded = () => {
@@ -459,19 +537,28 @@ const ensureRemoveLoaded = () => {
 
 const triggerAddSearch = () => {
   if (addTimer) clearTimeout(addTimer)
-  addTimer = setTimeout(loadAddAccounts, 250)
+  addTimer = setTimeout(() => {
+    addPage.value = 1
+    loadAddAccounts()
+  }, 250)
 }
 
 const triggerRemoveSearch = () => {
   if (removeTimer) clearTimeout(removeTimer)
-  removeTimer = setTimeout(loadRemoveAccounts, 250)
+  removeTimer = setTimeout(() => {
+    removePage.value = 1
+    loadRemoveAccounts()
+  }, 250)
 }
 
 const toggleAddAccountId = (id: number) => {
-  if (addAccountIds.value.includes(id)) {
+  if (addAccountIdSet.value.has(id)) {
     addAccountIds.value = addAccountIds.value.filter((x) => x !== id)
   } else {
     addAccountIds.value = [...addAccountIds.value, id]
+    if (removeAccountIdSet.value.has(id)) {
+      removeAccountIds.value = removeAccountIds.value.filter((x) => x !== id)
+    }
   }
 }
 
@@ -481,10 +568,13 @@ const toggleAddAccount = (acc: AccountListItem) => {
 }
 
 const toggleRemoveAccountId = (id: number) => {
-  if (removeAccountIds.value.includes(id)) {
+  if (removeAccountIdSet.value.has(id)) {
     removeAccountIds.value = removeAccountIds.value.filter((x) => x !== id)
   } else {
     removeAccountIds.value = [...removeAccountIds.value, id]
+    if (addAccountIdSet.value.has(id)) {
+      addAccountIds.value = addAccountIds.value.filter((x) => x !== id)
+    }
   }
 }
 
@@ -496,7 +586,14 @@ const toggleRemoveAccount = (acc: AccountListItem) => {
 watch(
   () => props.show,
   (visible) => {
-    if (!visible) return
+    if (!visible) {
+      if (addTimer) clearTimeout(addTimer)
+      if (removeTimer) clearTimeout(removeTimer)
+      addSeq++
+      removeSeq++
+      candSeq++
+      return
+    }
     enableModels.value = props.initialSection === 'models'
     enableAccounts.value = props.initialSection === 'accounts'
     modelMode.value = 'replace'
@@ -505,6 +602,10 @@ watch(
     removeAccountIds.value = []
     addSearch.value = ''
     removeSearch.value = ''
+    addPage.value = 1
+    addTotal.value = 0
+    removePage.value = 1
+    removeTotal.value = 0
     addLoadedOnce.value = false
     removeLoadedOnce.value = false
     failedResults.value = []
@@ -563,6 +664,10 @@ const handleSubmit = async () => {
     const result = await adminAPI.groups.bulkUpdate(payload)
     if (result.failed > 0) {
       failedResults.value = result.results.filter((r) => !r.success)
+      const remainingFailedIds =
+        result.failed_ids?.length > 0
+          ? result.failed_ids
+          : failedResults.value.map((r) => r.group_id)
       appStore.showWarning(
         t('admin.groups.bulkEdit.partialResult', {
           success: result.success,
@@ -570,12 +675,12 @@ const handleSubmit = async () => {
         }),
       )
       if (result.success > 0) {
-        emit('success')
+        emit('success', remainingFailedIds)
       }
       return
     }
     appStore.showSuccess(t('admin.groups.bulkEdit.successAll', { count: result.success }))
-    emit('success')
+    emit('success', [])
     emit('close')
   } catch (error) {
     appStore.showError(extractApiErrorMessage(error, t('admin.groups.failedToUpdate')))
@@ -588,5 +693,7 @@ onBeforeUnmount(() => {
   if (addTimer) clearTimeout(addTimer)
   if (removeTimer) clearTimeout(removeTimer)
   candSeq++
+  addSeq++
+  removeSeq++
 })
 </script>

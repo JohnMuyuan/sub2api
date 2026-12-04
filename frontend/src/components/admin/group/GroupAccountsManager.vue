@@ -58,7 +58,7 @@
         <button
           type="button"
           class="ml-0.5 rounded-full hover:text-red-600 dark:hover:text-red-400"
-          :aria-label="`Remove ${acc.name}`"
+          :aria-label="`${t('common.delete')} ${acc.name}`"
           @click="removeStagedAccount(acc.id)"
         >
           <Icon name="x" size="xs" />
@@ -152,7 +152,13 @@
         <div v-if="loadingCandidates" class="px-3 py-4 text-center text-xs text-gray-500">
           {{ t('common.loading') }}
         </div>
-        <div v-else-if="candidateAccounts.length === 0" class="px-3 py-4 text-center text-xs text-gray-400">
+        <div v-else-if="candidateError" class="flex flex-col items-center gap-2 px-3 py-4 text-center text-xs text-red-600 dark:text-red-400">
+          <span>{{ candidateError }}</span>
+          <button type="button" class="btn btn-secondary btn-xs" @click="loadCandidateAccounts">
+            {{ t('common.refresh') }}
+          </button>
+        </div>
+        <div v-else-if="candidateAccounts.length === 0" class="px-3 py-4 text-center text-xs text-gray-500 dark:text-gray-400">
           {{ t('admin.groups.accountManager.noCandidates') }}
         </div>
         <div
@@ -164,7 +170,7 @@
           <label class="flex min-w-0 flex-1 cursor-pointer items-center gap-2">
             <input
               type="checkbox"
-              :checked="pendingAddIds.includes(acc.id)"
+              :checked="pendingAddIdSet.has(acc.id)"
               :disabled="!canAddAccount(acc) || mutating"
               class="h-3.5 w-3.5 shrink-0 rounded border-gray-300 text-primary-600 focus:ring-primary-500 disabled:opacity-40"
               @change="togglePendingAdd(acc.id)"
@@ -228,6 +234,7 @@
           <button
             type="button"
             class="rounded border border-gray-200 px-2 py-0.5 hover:bg-gray-50 disabled:opacity-40 dark:border-dark-600 dark:hover:bg-dark-700"
+            :aria-label="t('pagination.previous')"
             :disabled="candidatePage <= 1 || loadingCandidates"
             @click="goCandidatePage(candidatePage - 1)"
           >
@@ -236,6 +243,7 @@
           <button
             type="button"
             class="rounded border border-gray-200 px-2 py-0.5 hover:bg-gray-50 disabled:opacity-40 dark:border-dark-600 dark:hover:bg-dark-700"
+            :aria-label="t('pagination.next')"
             :disabled="candidatePage >= candidateTotalPages || loadingCandidates"
             @click="goCandidatePage(candidatePage + 1)"
           >
@@ -298,7 +306,13 @@
         <div v-if="loadingBound" class="px-3 py-4 text-center text-xs text-gray-500">
           {{ t('common.loading') }}
         </div>
-        <div v-else-if="boundAccounts.length === 0" class="px-3 py-4 text-center text-xs text-gray-400">
+        <div v-else-if="boundError" class="flex flex-col items-center gap-2 px-3 py-4 text-center text-xs text-red-600 dark:text-red-400">
+          <span>{{ boundError }}</span>
+          <button type="button" class="btn btn-secondary btn-xs" @click="loadBoundAccounts">
+            {{ t('common.refresh') }}
+          </button>
+        </div>
+        <div v-else-if="boundAccounts.length === 0" class="px-3 py-4 text-center text-xs text-gray-500 dark:text-gray-400">
           {{ t('admin.groups.accountManager.noBoundAccounts') }}
         </div>
         <div
@@ -310,7 +324,7 @@
           <label class="flex min-w-0 flex-1 cursor-pointer items-center gap-2">
             <input
               type="checkbox"
-              :checked="pendingRemoveIds.includes(acc.id)"
+              :checked="pendingRemoveIdSet.has(acc.id)"
               :disabled="mutating"
               class="h-3.5 w-3.5 shrink-0 rounded border-gray-300 text-red-600 focus:ring-red-500"
               @change="togglePendingRemove(acc.id)"
@@ -361,6 +375,7 @@
           <button
             type="button"
             class="rounded border border-gray-200 px-2 py-0.5 hover:bg-gray-50 disabled:opacity-40 dark:border-dark-600 dark:hover:bg-dark-700"
+            :aria-label="t('pagination.previous')"
             :disabled="boundPage <= 1 || loadingBound"
             @click="goBoundPage(boundPage - 1)"
           >
@@ -369,6 +384,7 @@
           <button
             type="button"
             class="rounded border border-gray-200 px-2 py-0.5 hover:bg-gray-50 disabled:opacity-40 dark:border-dark-600 dark:hover:bg-dark-700"
+            :aria-label="t('pagination.next')"
             :disabled="boundPage >= boundTotalPages || loadingBound"
             @click="goBoundPage(boundPage + 1)"
           >
@@ -432,6 +448,7 @@ const boundPage = ref(1)
 const boundPageSize = 15
 const boundSearch = ref('')
 const loadingBound = ref(false)
+const boundError = ref('')
 const pendingRemoveIds = ref<number[]>([])
 
 // Candidate accounts (both modes)
@@ -442,8 +459,14 @@ const candidatePageSize = 15
 const candidateSearch = ref('')
 const includeGateway = ref(false)
 const loadingCandidates = ref(false)
+const candidateError = ref('')
 const candidatesLoadedOnce = ref(false)
 const pendingAddIds = ref<number[]>([])
+
+const pendingAddIdSet = computed(() => new Set(pendingAddIds.value))
+const pendingRemoveIdSet = computed(() => new Set(pendingRemoveIds.value))
+const boundAccountIdSet = computed(() => new Set(boundAccounts.value.map((b) => b.id)))
+const stagedIdSet = computed(() => new Set(props.modelValue))
 
 // Staged mode selected metadata
 const stagedAccountNames = ref<Record<number, string>>({})
@@ -466,10 +489,10 @@ const stagedAccounts = computed<StagedAccountSummary[]>(() =>
 
 const isAlreadyBound = (acc: AccountListItem): boolean => {
   if (isLive.value && props.groupId) {
-    if (boundAccounts.value.some((b) => b.id === acc.id)) return true
+    if (boundAccountIdSet.value.has(acc.id)) return true
     return Array.isArray(acc.group_ids) && acc.group_ids.includes(props.groupId)
   }
-  return props.modelValue.includes(acc.id)
+  return stagedIdSet.value.has(acc.id)
 }
 
 const isBlockedByOAuthOnly = (acc: AccountListItem): boolean => {
@@ -488,6 +511,7 @@ const loadBoundAccounts = async () => {
   if (!isLive.value || !props.groupId || !props.active) return
   const current = ++boundSeq
   loadingBound.value = true
+  boundError.value = ''
   try {
     const res = await adminAPI.accounts.list(boundPage.value, boundPageSize, {
       group: String(props.groupId),
@@ -502,6 +526,7 @@ const loadBoundAccounts = async () => {
   } catch (error) {
     if (boundSeq !== current) return
     console.error('Failed to load group accounts:', error)
+    boundError.value = extractApiErrorMessage(error, t('errors.networkError'))
     boundAccounts.value = []
     boundTotal.value = 0
   } finally {
@@ -515,29 +540,30 @@ const loadCandidateAccounts = async () => {
   if (!props.active) return
   const current = ++candidateSeq
   loadingCandidates.value = true
+  candidateError.value = ''
   candidatesLoadedOnce.value = true
   try {
     const platformParam =
-      props.platform === 'composite' || includeGateway.value
+      props.platform === 'composite'
         ? undefined
-        : props.platform
+        : includeGateway.value
+          ? `${props.platform},gateway`
+          : props.platform
     const res = await adminAPI.accounts.list(candidatePage.value, candidatePageSize, {
       platform: platformParam,
       search: candidateSearch.value.trim() || undefined,
       lite: 'true',
     })
     if (candidateSeq !== current) return
-    let items = res?.items || []
-    if (props.platform !== 'composite' && includeGateway.value) {
-      items = items.filter((acc) => acc.platform === props.platform || acc.platform === 'gateway')
-    }
+    const items = res?.items || []
     candidateAccounts.value = items
-    candidateTotal.value = props.platform !== 'composite' && includeGateway.value ? items.length : (res?.total || 0)
+    candidateTotal.value = res?.total || 0
     const selectableIds = new Set(items.filter(canAddAccount).map((a) => a.id))
     pendingAddIds.value = pendingAddIds.value.filter((id) => selectableIds.has(id))
   } catch (error) {
     if (candidateSeq !== current) return
     console.error('Failed to load candidate accounts:', error)
+    candidateError.value = extractApiErrorMessage(error, t('errors.networkError'))
     candidateAccounts.value = []
     candidateTotal.value = 0
   } finally {
@@ -598,7 +624,9 @@ const togglePendingAdd = (id: number) => {
 }
 
 const selectAllSelectableCandidates = () => {
-  pendingAddIds.value = selectableCandidates.value.map((a) => a.id)
+  const pageIds = selectableCandidates.value.map((a) => a.id)
+  const allSelected = pageIds.length > 0 && pageIds.every((id) => pendingAddIdSet.value.has(id))
+  pendingAddIds.value = allSelected ? [] : pageIds
 }
 
 const togglePendingRemove = (id: number) => {
@@ -705,7 +733,7 @@ watch(
     if (isLive.value) {
       loadBoundAccounts()
       loadCandidateAccounts()
-    } else if (platformChanged) {
+    } else if (platformChanged || !prev) {
       loadCandidateAccounts()
     }
   },

@@ -104,10 +104,14 @@
             <div v-if="activeTab === 'usage' || activeTab === 'errors'" class="relative" ref="columnDropdownRef">
 <NewFeatureBadge v-if="authStore.isAdmin" :notice-id="NEW_FEATURE_NOTICES.usageUsernameColumn" :user-id="authStore.user?.id" />
               <button
+                type="button"
                 data-testid="usage-column-settings"
                 @click="showColumnDropdown = !showColumnDropdown"
                 class="btn btn-secondary px-2 md:px-3"
                 :title="t('admin.users.columnSettings')"
+                :aria-label="t('admin.users.columnSettings')"
+                :aria-expanded="showColumnDropdown"
+                aria-haspopup="menu"
               >
                 <svg class="h-4 w-4 md:mr-1.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="1.5">
                   <path stroke-linecap="round" stroke-linejoin="round" d="M9 4.5v15m6-15v15m-10.875 0h15.75c.621 0 1.125-.504 1.125-1.125V5.625c0-.621-.504-1.125-1.125-1.125H4.125C3.504 4.5 3 5.004 3 5.625v12.75c0 .621.504 1.125 1.125 1.125z" />
@@ -116,11 +120,15 @@
               </button>
               <div
                 v-if="showColumnDropdown"
+                role="menu"
                 class="absolute right-0 top-full z-50 mt-1 max-h-80 w-48 overflow-y-auto rounded-lg border border-gray-200 bg-white py-1 shadow-lg dark:border-dark-600 dark:bg-dark-800"
               >
                 <button
                   v-for="col in currentToggleableColumns"
                   :key="col.key"
+                  type="button"
+                  role="menuitemcheckbox"
+                  :aria-checked="isCurrentColumnVisible(col.key)"
                   :data-testid="`usage-column-toggle-${col.key}`"
                   @click="toggleCurrentColumn(col.key)"
                   class="flex w-full items-center justify-between px-4 py-2 text-left text-sm text-gray-700 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-dark-700"
@@ -313,13 +321,17 @@ const modelNameOptions = computed(() =>
   Array.from(new Set(requestedModelStats.value.map((m) => m.model).filter(Boolean))).sort()
 )
 
+let userClickSeq = 0
 const handleUserClick = async (userId: number) => {
   if (props.observerMode) return
+  const seq = ++userClickSeq
   try {
     const user = await adminAPI.users.getById(userId, true)
+    if (seq !== userClickSeq) return
     balanceHistoryUser.value = user
     showBalanceHistoryModal.value = true
   } catch {
+    if (seq !== userClickSeq) return
     appStore.showError(t('admin.usage.failedToLoadUser'))
   }
 }
@@ -467,6 +479,9 @@ const buildUsageListParams = (
   }
 }
 
+const isCanceledRequestError = (error: any): boolean =>
+  error?.name === 'AbortError' || error?.name === 'CanceledError' || error?.code === 'ERR_CANCELED'
+
 const loadLogs = async () => {
   abortController?.abort(); const c = new AbortController(); abortController = c; loading.value = true
   try {
@@ -475,7 +490,7 @@ const loadLogs = async () => {
       { signal: c.signal }
     )
     if(!c.signal.aborted) { usageLogs.value = res.items; pagination.total = res.total }
-  } catch (error: any) { if(error?.name !== 'AbortError') console.error('Failed to load usage logs:', error) } finally { if(abortController === c) loading.value = false }
+  } catch (error: any) { if(!isCanceledRequestError(error)) console.error('Failed to load usage logs:', error) } finally { if(abortController === c) loading.value = false }
 }
 const loadStats = async (force = false) => {
   const seq = ++statsReqSeq
@@ -735,10 +750,17 @@ const exportToExcel = async () => {
     if(!c.signal.aborted) {
       const wb = XLSX.utils.book_new()
       XLSX.utils.book_append_sheet(wb, ws, 'Usage')
-      saveAs(new Blob([XLSX.write(wb, { bookType: 'xlsx', type: 'array' })], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), `usage_${exportParams.start_date}_to_${exportParams.end_date}.xlsx`)
+      const safeStart = String(exportParams.start_date || 'start').replace(/[:/\\?*"<>|]/g, '-')
+      const safeEnd = String(exportParams.end_date || 'end').replace(/[:/\\?*"<>|]/g, '-')
+      saveAs(new Blob([XLSX.write(wb, { bookType: 'xlsx', type: 'array' })], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), `usage_${safeStart}_to_${safeEnd}.xlsx`)
       appStore.showSuccess(t('usage.exportSuccess'))
     }
-  } catch (error) { console.error('Failed to export:', error); appStore.showError('Export Failed') }
+  } catch (error: any) {
+    if (!c.signal.aborted && !isCanceledRequestError(error)) {
+      console.error('Failed to export:', error)
+      appStore.showError(t('usage.exportFailed'))
+    }
+  }
   finally { if(exportAbortController === c) { exportAbortController = null; exporting.value = false; exportProgress.show = false } }
 }
 
@@ -770,7 +792,7 @@ const allColumns = computed(() => [
   { key: 'upstream_request_id', label: t('admin.usage.upstreamRequestId'), sortable: false },
   { key: 'user_agent', label: t('usage.userAgent'), sortable: false },
   { key: 'ip_address', label: t('admin.usage.ipAddress'), sortable: false },
-  ...(!props.observerMode ? [{ key: 'trace', label: t('admin.usage.traceColumn'), sortable: false }] : [])
+  ...(!props.observerMode ? [{ key: 'trace', label: t('admin.usage.traceColumn'), sortable: false, stickyRight: true }] : [])
 ])
 
 const hiddenColumns = reactive<Set<string>>(new Set())
@@ -991,9 +1013,16 @@ const openError = (id: number) => { selectedErrorId.value = id; showErrorModal.v
 
 const showColumnDropdown = ref(false)
 const columnDropdownRef = ref<HTMLElement | null>(null)
+let chartInitTimer: ReturnType<typeof setTimeout> | null = null
 
 const handleColumnClickOutside = (event: MouseEvent) => {
   if (columnDropdownRef.value && !columnDropdownRef.value.contains(event.target as HTMLElement)) {
+    showColumnDropdown.value = false
+  }
+}
+
+const handleColumnKeydown = (event: KeyboardEvent) => {
+  if (event.key === 'Escape' && showColumnDropdown.value) {
     showColumnDropdown.value = false
   }
 }
@@ -1004,14 +1033,25 @@ onMounted(() => {
   loadLogs()
   loadStats()
   loadModelStats(modelDistributionSource.value, true)
-  window.setTimeout(() => {
+  chartInitTimer = setTimeout(() => {
+    chartInitTimer = null
     void loadChartData()
   }, 120)
   loadSavedColumns()
   loadSavedErrColumns()
   document.addEventListener('click', handleColumnClickOutside)
+  document.addEventListener('keydown', handleColumnKeydown)
 })
-onUnmounted(() => { abortController?.abort(); exportAbortController?.abort(); document.removeEventListener('click', handleColumnClickOutside) })
+onUnmounted(() => {
+  if (chartInitTimer) {
+    clearTimeout(chartInitTimer)
+    chartInitTimer = null
+  }
+  abortController?.abort()
+  exportAbortController?.abort()
+  document.removeEventListener('click', handleColumnClickOutside)
+  document.removeEventListener('keydown', handleColumnKeydown)
+})
 
 watch(modelDistributionSource, (source) => {
   void loadModelStats(source)

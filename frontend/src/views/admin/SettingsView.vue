@@ -9611,11 +9611,6 @@
         </div>
         <!-- /Tab: Email -->
 
-        <!-- Tab: Backup -->
-        <div v-show="activeTab === 'backup'">
-          <BackupSettings />
-        </div>
-
         <!-- Save dock — sticky so long tabs never require scrolling to the end -->
         <div v-show="activeTab !== 'backup'" class="settings-save-dock">
           <NewFeatureBadge :notice-id="NEW_FEATURE_NOTICES.settingsSaveDock" :user-id="authStore.user?.id" />
@@ -9652,6 +9647,11 @@
           </button>
         </div>
       </form>
+
+      <!-- Backup tab lives outside the main settings form so Enter keys inside backup inputs never trigger saveSettings(), and mounts lazily on first visit -->
+      <div v-if="!loading && visitedTabs.has('backup')" v-show="activeTab === 'backup'">
+        <BackupSettings />
+      </div>
 
       <!-- Provider dialogs placed outside the settings form to prevent form submission bubbling -->
       <PaymentProviderDialog
@@ -9839,6 +9839,14 @@ const paymentMethodsHref = computed(() =>
 const loading = ref(true);
 const loadFailed = ref(false);
 const { activeTab, selectSettingsTab } = useSettingsNavigation(loading, loadFailed);
+const visitedTabs = reactive<Set<SettingsTab>>(new Set([activeTab.value]));
+watch(
+  activeTab,
+  (tab) => {
+    visitedTabs.add(tab);
+  },
+  { immediate: true },
+);
 const settingsTabs = [
   { key: "general" as SettingsTab, icon: "home" as const },
   { key: "agreement" as SettingsTab, icon: "document" as const },

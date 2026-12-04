@@ -2089,7 +2089,7 @@
           <SchedulingThresholdWindowRules
             v-model="accountSchedulingThresholdWindowRules"
             class="border-t border-gray-100 pt-3 dark:border-dark-700"
-            :platform="account?.platform"
+            :platform="editingAccount?.platform"
             account
             test-id-prefix="account-scheduling-threshold-window"
           />
@@ -2128,7 +2128,7 @@
         </div>
       </div>
 
-      <AccountWindowPrimeFields v-if="supportsWindowPrime" v-model="accountWindowPrime" :account-id="account?.id" />
+      <AccountWindowPrimeFields v-if="supportsWindowPrime" v-model="accountWindowPrime" :account-id="editingAccount?.id" />
 
       <div v-if="!isSparkShadow && !authStore.isObserver">
         <div class="mb-1 flex items-center gap-2">
@@ -4060,6 +4060,7 @@ import SchedulingThresholdRangeFields from '@/components/settings/SchedulingThre
 import SchedulingThresholdWindowRules from '@/components/settings/SchedulingThresholdWindowRules.vue'
 import {
   DEFAULT_SCHEDULING_THRESHOLD_RANGE,
+  SCHEDULING_THRESHOLD_WINDOWS,
   isValidSchedulingThresholdRange,
   isValidSchedulingThresholdWindowRules,
   parseSchedulingThresholdRange,
@@ -4787,7 +4788,7 @@ const isSyncingAntigravityUpstream = ref(false)
 let antigravityUpstreamSyncVersion = 0
 const tempUnschedEnabled = ref(false)
 const accountWindowPrime = ref<AccountWindowPrimeConfig>(readAccountWindowPrimeConfig(undefined))
-const supportsWindowPrime = computed(() => supportsAccountWindowPrime(props.account))
+const supportsWindowPrime = computed(() => supportsAccountWindowPrime(editingAccount.value))
 const accountSchedulingThresholdOverrideEnabled = ref(false)
 const accountSchedulingThresholdOverrideValue = ref(100)
 const ACCOUNT_SCHEDULING_THRESHOLD_CREDENTIAL_KEY = 'account_scheduling_threshold'
@@ -6263,7 +6264,7 @@ const applyTempUnschedConfig = (credentials: Record<string, unknown>) => {
 
 
 function supportsAccountSchedulingThresholdOverridePlatform(platform: Account['platform'] | undefined) {
-  return platform === 'openai' || platform === 'anthropic' || platform === 'grok'
+  return Boolean(platform && platform in SCHEDULING_THRESHOLD_WINDOWS)
 }
 
 function normalizeAccountSchedulingThresholdOverride(value: unknown): number | null {
@@ -6731,6 +6732,18 @@ const handleSubmit = async () => {
   if (
     supportsAccountSchedulingThresholdOverride.value &&
     accountSchedulingThresholdOverrideEnabled.value &&
+    !accountSchedulingThresholdRangeEnabled.value
+  ) {
+    const rawThreshold = accountSchedulingThresholdOverrideValue.value
+    const numeric = Number(rawThreshold)
+    if (String(rawThreshold ?? '').trim() === '' || !Number.isInteger(numeric) || numeric < 1 || numeric > 100) {
+      appStore.showError(t('admin.settings.schedulingThresholdRange.invalidAccount'))
+      return
+    }
+  }
+  if (
+    supportsAccountSchedulingThresholdOverride.value &&
+    accountSchedulingThresholdOverrideEnabled.value &&
     accountSchedulingThresholdRangeEnabled.value &&
     !isValidSchedulingThresholdRange(accountSchedulingThresholdRangeValue.value)
   ) {
@@ -6751,7 +6764,11 @@ const handleSubmit = async () => {
     return
   }
 
-  if (supportsWindowPrime.value && !isValidWindowPrimePrompts(accountWindowPrime.value.prompts)) {
+  if (
+    supportsWindowPrime.value &&
+    accountWindowPrime.value.mode !== 'off' &&
+    !isValidWindowPrimePrompts(accountWindowPrime.value.prompts)
+  ) {
     appStore.showError(t('admin.settings.windowPrime.invalid'))
     return
   }
