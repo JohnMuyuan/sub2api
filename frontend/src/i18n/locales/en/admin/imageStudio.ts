@@ -33,9 +33,13 @@ export default {
     submitShortcutHint: 'Enter to send, Shift + Enter for newline, paste or drop images supported',
     promptPlaceholder: 'Describe what to generate, or how to modify the previous image...',
     generateBtn: 'Generate',
+    submittingBtn: 'Submitting...',
     generatingBtn: 'Generating...',
+    runningBadge: 'Running',
     cancelBtn: 'Cancel',
+    cancellingBtn: 'Cancelling...',
     generatingStatus: 'Generating with {model} and saving to server storage...',
+    backgroundHint: 'Running in the background on the server; safe to refresh or leave this page',
     useAsRef: 'Use as Reference',
     continueEdit: 'Continue Editing',
     viewLarge: 'Preview',
@@ -82,6 +86,7 @@ export default {
       refAdded: 'Added as reference image',
       sessionDeleted: 'Session deleted',
       turnDeleted: 'Turn deleted',
+      cancelled: 'Generation cancelled',
       generated: 'Image generation completed'
     }
   }

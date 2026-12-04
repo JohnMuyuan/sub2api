@@ -60,8 +60,17 @@
               <Icon v-else name="sparkles" size="sm" class="text-gray-400 dark:text-dark-400" />
             </div>
             <div class="min-w-0 flex-1">
-              <div class="truncate text-xs font-semibold text-gray-900 dark:text-white">
-                {{ sess.title || t('admin.imageStudio.untitledSession') }}
+              <div class="flex items-center justify-between gap-1.5">
+                <div class="truncate text-xs font-semibold text-gray-900 dark:text-white">
+                  {{ sess.title || t('admin.imageStudio.untitledSession') }}
+                </div>
+                <span
+                  v-if="(sess.running_count ?? 0) > 0"
+                  class="inline-flex shrink-0 items-center gap-1 rounded-full bg-primary-100 px-1.5 py-0.5 text-[10px] font-medium text-primary-700 dark:bg-primary-900/40 dark:text-primary-300"
+                >
+                  <span class="spinner h-2.5 w-2.5"></span>
+                  <span>{{ t('admin.imageStudio.runningBadge') }}</span>
+                </span>
               </div>
               <div class="mt-0.5 flex items-center gap-1.5 truncate text-[11px] text-gray-500 dark:text-dark-400">
                 <span>{{ t('admin.imageStudio.turnCount', { count: sess.turn_count }) }}</span>
@@ -181,7 +190,7 @@
               <span class="spinner text-primary-600"></span>
             </div>
 
-            <div v-else-if="activeTurns.length === 0 && !generating" class="empty-state py-16">
+            <div v-else-if="activeTurns.length === 0 && !submitting" class="empty-state py-16">
               <Icon name="sparkles" size="xl" class="mb-3 text-primary-500/70" />
               <div class="empty-state-title">{{ t('admin.imageStudio.emptySessionTitle') }}</div>
               <div class="empty-state-description">{{ t('admin.imageStudio.emptySessionDesc') }}</div>
@@ -224,11 +233,21 @@
                     </span>
                   </div>
                   <div class="flex items-center gap-2">
-                    <span class="inline-flex items-center gap-1 text-xs text-gray-500 dark:text-dark-400">
+                    <span class="inline-flex items-center gap-1 font-mono text-xs text-gray-500 dark:text-dark-400">
                       <Icon name="clock" size="xs" />
-                      <span>{{ formatSeconds(turn.latency_ms) }}</span>
+                      <span>{{ turn.status === 'running' ? formatRunningElapsed(turn) : formatSeconds(turn.latency_ms) }}</span>
                     </span>
                     <button
+                      v-if="turn.status === 'running'"
+                      type="button"
+                      class="btn btn-secondary btn-sm px-2 py-0.5 text-[11px]"
+                      :disabled="isCancellingTurn(turn.id)"
+                      @click="handleCancelTurn(turn.id)"
+                    >
+                      {{ isCancellingTurn(turn.id) ? t('admin.imageStudio.cancellingBtn') : t('admin.imageStudio.cancelBtn') }}
+                    </button>
+                    <button
+                      v-else
                       type="button"
                       class="rounded p-1 text-gray-400 transition-colors hover:bg-gray-100 hover:text-red-500 dark:hover:bg-dark-700"
                       :title="t('admin.imageStudio.deleteTurn')"
@@ -240,7 +259,22 @@
                 </div>
 
                 <div
-                  v-if="turn.status === 'failed'"
+                  v-if="turn.status === 'running'"
+                  class="flex items-center justify-between gap-3 rounded-xl border border-primary-200 bg-primary-50/70 px-3.5 py-3 text-xs text-primary-700 dark:border-primary-800/60 dark:bg-primary-900/20 dark:text-primary-300"
+                >
+                  <div class="flex items-start gap-2.5">
+                    <span class="spinner mt-0.5 h-4 w-4 shrink-0"></span>
+                    <div class="space-y-0.5">
+                      <div class="font-medium">{{ t('admin.imageStudio.generatingStatus', { model: turn.model }) }}</div>
+                      <div class="text-[11px] text-primary-600/80 dark:text-primary-300/75">
+                        {{ t('admin.imageStudio.backgroundHint') }}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div
+                  v-else-if="turn.status === 'failed'"
                   class="flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 px-3 py-2.5 text-xs text-red-700 dark:border-red-900/50 dark:bg-red-950/30 dark:text-red-300"
                 >
                   <Icon name="exclamationCircle" size="sm" class="mt-0.5 shrink-0" />
@@ -299,17 +333,6 @@
                     </div>
                   </div>
                 </template>
-              </div>
-            </div>
-
-            <!-- In-flight Progress -->
-            <div v-if="generating" class="mx-auto max-w-4xl">
-              <div class="flex items-center justify-between gap-3 rounded-xl border border-primary-200 bg-primary-50/70 px-4 py-3 text-xs font-medium text-primary-700 dark:border-primary-800/60 dark:bg-primary-900/20 dark:text-primary-300">
-                <div class="flex items-center gap-2.5">
-                  <span class="spinner h-4 w-4"></span>
-                  <span>{{ t('admin.imageStudio.generatingStatus', { model: effectiveModel }) }}</span>
-                </div>
-                <span class="font-mono">{{ elapsedSeconds.toFixed(1) }}s</span>
               </div>
             </div>
           </div>
@@ -391,19 +414,11 @@
 
                 <div class="flex items-center gap-2">
                   <button
-                    v-if="generating"
-                    type="button"
-                    class="btn btn-secondary btn-sm"
-                    @click="cancelGeneration"
-                  >
-                    {{ t('admin.imageStudio.cancelBtn') }}
-                  </button>
-                  <button
                     type="submit"
                     class="btn btn-primary btn-sm px-4 py-2"
-                    :disabled="generating"
+                    :disabled="submitting"
                   >
-                    <span>{{ generating ? t('admin.imageStudio.generatingBtn') : t('admin.imageStudio.generateBtn') }}</span>
+                    <span>{{ submitting ? t('admin.imageStudio.submittingBtn') : t('admin.imageStudio.generateBtn') }}</span>
                   </button>
                 </div>
               </div>
@@ -623,7 +638,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import Icon from '@/components/icons/Icon.vue'
@@ -673,7 +688,8 @@ const galleryTotal = ref(0)
 const searchQuery = ref('')
 const loadingSession = ref(false)
 const loadingGallery = ref(false)
-const generating = ref(false)
+const submitting = ref(false)
+const cancellingTurnIds = ref<number[]>([])
 const isDraggingOver = ref(false)
 
 const routeMode = ref<'group' | 'account'>('group')
@@ -696,11 +712,22 @@ const fileInputRef = ref<HTMLInputElement | null>(null)
 const lightboxDialogRef = ref<HTMLDialogElement | null>(null)
 const lightboxData = ref<LightboxState | null>(null)
 
-const elapsedSeconds = ref(0)
+const POLL_INTERVAL_MS = 2000
+const clockNow = ref(Date.now())
+const localTurnStartedAt = new Map<number, number>()
+const locallyCancelledIds = new Set<number>()
 let elapsedTimer: ReturnType<typeof setInterval> | null = null
-let activeAbortController: AbortController | null = null
+let pollTimer: ReturnType<typeof setTimeout> | null = null
+let pollInFlight = false
+let isUnmounted = false
+let sessionLoadSeq = 0
 let searchDebounceTimer: ReturnType<typeof setTimeout> | null = null
 let lastCompositionEndAt: number | null = null
+
+const hasRunningInActiveSession = computed(() => activeTurns.value.some((item) => item.status === 'running'))
+const hasAnyRunningSession = computed(
+  () => hasRunningInActiveSession.value || sessions.value.some((sess) => (sess.running_count ?? 0) > 0)
+)
 
 const aspectRatioOptions = [
   { value: '1:1', w: 13, h: 13 },
@@ -795,18 +822,23 @@ async function loadInitialData() {
 }
 
 async function selectSession(id: number) {
+  const seq = ++sessionLoadSeq
   activeView.value = 'chat'
   loadingSession.value = true
   try {
     const detail = await imageStudioAPI.getSessionDetail(id)
+    if (isUnmounted || seq !== sessionLoadSeq) return
     activeSession.value = detail.session
     activeTurns.value = detail.turns || []
     applySessionSettings(detail.session)
     await scrollStageToBottom()
+    syncPolling()
   } catch (err: any) {
     appStore.showError(err?.message || t('common.unknownError'))
   } finally {
-    loadingSession.value = false
+    if (seq === sessionLoadSeq) {
+      loadingSession.value = false
+    }
   }
 }
 
@@ -835,6 +867,7 @@ function applySessionSettings(sess: ImageStudioSession) {
 }
 
 async function handleCreateNewSession() {
+  sessionLoadSeq++
   activeView.value = 'chat'
   activeSession.value = null
   activeTurns.value = []
@@ -885,7 +918,7 @@ function toggleMultiTurn() {
 }
 
 async function handleGenerate() {
-  if (generating.value) return
+  if (submitting.value) return
   const prompt = promptText.value.trim()
   if (!prompt) {
     appStore.showError(t('admin.imageStudio.messages.promptRequired'))
@@ -910,68 +943,200 @@ async function handleGenerate() {
     .filter((r) => r.dataUrl)
     .map((r) => ({ label: r.label, data_url: r.dataUrl as string }))
 
-  generating.value = true
-  elapsedSeconds.value = 0
-  activeAbortController = new AbortController()
-  elapsedTimer = setInterval(() => {
-    elapsedSeconds.value += 0.1
-  }, 100)
-  await scrollStageToBottom()
-
+  submitting.value = true
   try {
-    const res = await imageStudioAPI.generate(
-      {
-        session_id: activeSession.value?.id,
-        prompt,
-        route_mode: routeMode.value,
-        group_id: routeMode.value === 'group' ? selectedGroupId.value : null,
-        account_id: routeMode.value === 'account' ? selectedAccountId.value : null,
-        model: effectiveModel.value,
-        aspect_ratio: aspectRatio.value,
-        image_size: imageSize.value,
-        count: imageCount.value,
-        multi_turn: multiTurn.value,
-        reference_asset_keys: refKeys,
-        reference_uploads: refUploads
-      },
-      activeAbortController.signal
-    )
+    const res = await imageStudioAPI.generate({
+      session_id: activeSession.value?.id,
+      prompt,
+      route_mode: routeMode.value,
+      group_id: routeMode.value === 'group' ? selectedGroupId.value : null,
+      account_id: routeMode.value === 'account' ? selectedAccountId.value : null,
+      model: effectiveModel.value,
+      aspect_ratio: aspectRatio.value,
+      image_size: imageSize.value,
+      count: imageCount.value,
+      multi_turn: multiTurn.value,
+      reference_asset_keys: refKeys,
+      reference_uploads: refUploads
+    })
 
+    sessionLoadSeq++
     promptText.value = ''
     pendingRefs.value = []
-    activeSession.value = res.session
-    activeTurns.value.push(res.turn)
-    sessions.value = await imageStudioAPI.listSessions(searchQuery.value.trim())
-    appStore.showSuccess(t('admin.imageStudio.messages.generated'))
-    await scrollStageToBottom()
-  } catch (err: any) {
-    if (err?.name !== 'CanceledError' && err?.code !== 'ERR_CANCELED') {
-      appStore.showError(err?.response?.data?.message || err?.message || t('common.unknownError'))
-      if (activeSession.value?.id) {
-        const refreshed = await imageStudioAPI.getSessionDetail(activeSession.value.id).catch(() => null)
-        if (refreshed) {
-          activeTurns.value = refreshed.turns || []
-        }
-      }
+    if (res.turn.status === 'running') {
+      localTurnStartedAt.set(res.turn.id, Date.now())
+      clockNow.value = Date.now()
     }
+    activeSession.value = res.session
+    const existingIdx = activeTurns.value.findIndex((item) => item.id === res.turn.id)
+    if (existingIdx >= 0) {
+      activeTurns.value.splice(existingIdx, 1, res.turn)
+    } else {
+      activeTurns.value.push(res.turn)
+    }
+    sessions.value = await imageStudioAPI.listSessions(searchQuery.value.trim())
+    if (res.turn.status === 'succeeded') {
+      appStore.showSuccess(t('admin.imageStudio.messages.generated'))
+    } else if (res.turn.status === 'failed') {
+      appStore.showError(res.turn.error_message || t('common.unknownError'))
+    }
+    await scrollStageToBottom()
+    syncPolling()
+  } catch (err: any) {
+    appStore.showError(err?.response?.data?.message || err?.message || t('common.unknownError'))
   } finally {
-    generating.value = false
+    submitting.value = false
+  }
+}
+
+function isCancellingTurn(turnId: number) {
+  return cancellingTurnIds.value.includes(turnId)
+}
+
+async function handleCancelTurn(turnId: number) {
+  if (isCancellingTurn(turnId)) return
+  cancellingTurnIds.value = [...cancellingTurnIds.value, turnId]
+  locallyCancelledIds.add(turnId)
+  try {
+    const updated = await imageStudioAPI.cancelTurn(turnId)
+    localTurnStartedAt.delete(turnId)
+    const idx = activeTurns.value.findIndex((item) => item.id === turnId)
+    if (idx >= 0) {
+      activeTurns.value.splice(idx, 1, updated)
+    }
+    sessions.value = await imageStudioAPI.listSessions(searchQuery.value.trim())
+    if (updated.status === 'succeeded') {
+      appStore.showSuccess(t('admin.imageStudio.messages.generated'))
+    } else {
+      appStore.showSuccess(t('admin.imageStudio.messages.cancelled'))
+    }
+    syncPolling()
+  } catch (err: any) {
+    locallyCancelledIds.delete(turnId)
+    appStore.showError(err?.response?.data?.message || err?.message || t('common.unknownError'))
+  } finally {
+    cancellingTurnIds.value = cancellingTurnIds.value.filter((id) => id !== turnId)
+  }
+}
+
+function syncPolling() {
+  if (isUnmounted || !hasAnyRunningSession.value) {
+    if (pollTimer) {
+      clearTimeout(pollTimer)
+      pollTimer = null
+    }
     if (elapsedTimer) {
       clearInterval(elapsedTimer)
       elapsedTimer = null
     }
-    activeAbortController = null
+    return
+  }
+  if (!elapsedTimer) {
+    clockNow.value = Date.now()
+    elapsedTimer = setInterval(() => {
+      clockNow.value = Date.now()
+    }, 500)
+  }
+  if (!pollTimer && !pollInFlight) {
+    pollTimer = setTimeout(() => {
+      pollTimer = null
+      void pollRunningState()
+    }, POLL_INTERVAL_MS)
   }
 }
 
-function cancelGeneration() {
-  activeAbortController?.abort()
+async function pollRunningState() {
+  if (isUnmounted || pollInFlight || !hasAnyRunningSession.value) return
+  if (pollTimer) {
+    clearTimeout(pollTimer)
+    pollTimer = null
+  }
+  pollInFlight = true
+  try {
+    const currentSessionId = activeSession.value?.id
+    const seq = sessionLoadSeq
+    const prevRunningIds = new Set(
+      activeTurns.value.filter((item) => item.status === 'running').map((item) => item.id)
+    )
+    const prevTotalRunning = sessions.value.reduce((sum, s) => sum + (s.running_count ?? 0), 0)
+
+    if (currentSessionId && prevRunningIds.size > 0) {
+      const detail = await imageStudioAPI.getSessionDetail(currentSessionId)
+      if (!isUnmounted && seq === sessionLoadSeq && activeSession.value?.id === currentSessionId) {
+        const nextTurns = detail.turns || []
+        let finishedCount = 0
+        let succeededCount = 0
+        const failedMessages: string[] = []
+        for (const item of nextTurns) {
+          if (!prevRunningIds.has(item.id) || item.status === 'running') continue
+          finishedCount++
+          localTurnStartedAt.delete(item.id)
+          if (item.status === 'succeeded') {
+            succeededCount++
+          } else if (item.status === 'failed') {
+            if (locallyCancelledIds.has(item.id)) {
+              locallyCancelledIds.delete(item.id)
+            } else {
+              failedMessages.push(item.error_message || t('common.unknownError'))
+            }
+          }
+        }
+        activeSession.value = detail.session
+        activeTurns.value = nextTurns
+
+        if (succeededCount > 0) {
+          appStore.showSuccess(t('admin.imageStudio.messages.generated'))
+          if (activeView.value === 'chat') {
+            await scrollStageToBottom()
+          }
+        }
+        if (failedMessages.length > 0) {
+          appStore.showError(failedMessages[0])
+        }
+
+        const otherRunning = sessions.value.some(
+          (s) => s.id !== currentSessionId && (s.running_count ?? 0) > 0
+        )
+        if (finishedCount > 0 || otherRunning) {
+          sessions.value = await imageStudioAPI.listSessions(searchQuery.value.trim())
+          if (succeededCount > 0 && activeView.value === 'gallery') {
+            await loadGallery()
+          }
+        }
+      }
+    } else {
+      const nextSessions = await imageStudioAPI.listSessions(searchQuery.value.trim())
+      if (!isUnmounted) {
+        sessions.value = nextSessions || []
+        const nextTotalRunning = sessions.value.reduce((sum, s) => sum + (s.running_count ?? 0), 0)
+        if (nextTotalRunning < prevTotalRunning && activeView.value === 'gallery') {
+          await loadGallery()
+        }
+      }
+    }
+  } catch {
+    // keep polling across transient network errors
+  } finally {
+    pollInFlight = false
+    syncPolling()
+  }
 }
+
+function handleVisibilityChange() {
+  if (!document.hidden && hasAnyRunningSession.value) {
+    void pollRunningState()
+  }
+}
+
+watch(hasAnyRunningSession, () => {
+  syncPolling()
+})
 
 async function handleDeleteActiveSession() {
   if (!activeSession.value) return
   if (!window.confirm(t('admin.imageStudio.confirmDeleteSession'))) return
   try {
+    sessionLoadSeq++
     const deletedId = activeSession.value.id
     await imageStudioAPI.deleteSession(deletedId)
     sessions.value = sessions.value.filter((s) => s.id !== deletedId)
@@ -1152,7 +1317,20 @@ function downloadUrlFor(url: string) {
 
 function formatSeconds(ms: number) {
   if (!ms || ms < 0) return '0.0s'
-  return `${(ms / 1000).toFixed(1)}s`
+  const totalSeconds = ms / 1000
+  if (totalSeconds >= 60) {
+    const mins = Math.floor(totalSeconds / 60)
+    const secs = Math.floor(totalSeconds % 60)
+    return `${mins}m ${String(secs).padStart(2, '0')}s`
+  }
+  return `${totalSeconds.toFixed(1)}s`
+}
+
+function formatRunningElapsed(turn: ImageStudioTurn) {
+  const localStart = localTurnStartedAt.get(turn.id)
+  const parsed = localStart ?? Date.parse(turn.created_at)
+  if (!Number.isFinite(parsed)) return '0.0s'
+  return formatSeconds(Math.max(0, clockNow.value - parsed))
 }
 
 async function scrollStageToBottom() {
@@ -1163,13 +1341,17 @@ async function scrollStageToBottom() {
 }
 
 onMounted(() => {
+  isUnmounted = false
+  document.addEventListener('visibilitychange', handleVisibilityChange)
   void loadInitialData()
 })
 
 onUnmounted(() => {
+  isUnmounted = true
+  document.removeEventListener('visibilitychange', handleVisibilityChange)
+  if (pollTimer) clearTimeout(pollTimer)
   if (elapsedTimer) clearInterval(elapsedTimer)
   if (searchDebounceTimer) clearTimeout(searchDebounceTimer)
-  activeAbortController?.abort()
 })
 </script>
 

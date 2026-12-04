@@ -33,9 +33,13 @@ export default {
     submitShortcutHint: 'Enter 发送，Shift + Enter 换行，支持粘贴或拖拽图片',
     promptPlaceholder: '输入画面描述，或基于上一轮结果输入修改指令...',
     generateBtn: '生成图片',
+    submittingBtn: '提交中...',
     generatingBtn: '生成中...',
+    runningBadge: '生成中',
     cancelBtn: '取消',
+    cancellingBtn: '取消中...',
     generatingStatus: '正在调用 {model} 生成图片并写入服务端存储...',
+    backgroundHint: '任务已在服务端后台运行，切换页面或刷新不会中断',
     useAsRef: '设为参考图',
     continueEdit: '继续改图',
     viewLarge: '查看大图',
@@ -82,6 +86,7 @@ export default {
       refAdded: '已加入参考图栏',
       sessionDeleted: '会话已删除',
       turnDeleted: '记录已删除',
+      cancelled: '已取消生成',
       generated: '图片生成完成'
     }
   }

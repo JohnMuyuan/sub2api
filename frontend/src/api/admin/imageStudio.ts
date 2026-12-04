@@ -25,6 +25,7 @@ export interface ImageStudioSession {
   image_count: number
   multi_turn: boolean
   turn_count: number
+  running_count?: number
   last_model?: string
   cover_url?: string
   created_at: string
@@ -47,7 +48,7 @@ export interface ImageStudioTurn {
   aspect_ratio: string
   image_size: string
   requested_count: number
-  status: 'succeeded' | 'failed'
+  status: 'running' | 'succeeded' | 'failed'
   response_text?: string
   error_message?: string
   latency_ms: number
@@ -163,6 +164,16 @@ export const imageStudioAPI = {
     await apiClient.delete(`/admin/image-studio/sessions/${id}`)
   },
 
+  async getTurn(id: number): Promise<ImageStudioTurn> {
+    const { data } = await apiClient.get<ImageStudioTurn>(`/admin/image-studio/turns/${id}`)
+    return data
+  },
+
+  async cancelTurn(id: number): Promise<ImageStudioTurn> {
+    const { data } = await apiClient.post<ImageStudioTurn>(`/admin/image-studio/turns/${id}/cancel`)
+    return data
+  },
+
   async deleteTurn(id: number): Promise<void> {
     await apiClient.delete(`/admin/image-studio/turns/${id}`)
   },
@@ -174,10 +185,9 @@ export const imageStudioAPI = {
     return data
   },
 
-  async generate(payload: ImageStudioGenerateRequest, signal?: AbortSignal): Promise<ImageStudioGenerateResponse> {
+  async generate(payload: ImageStudioGenerateRequest): Promise<ImageStudioGenerateResponse> {
     const { data } = await apiClient.post<ImageStudioGenerateResponse>('/admin/image-studio/generate', payload, {
-      timeout: 240000,
-      signal
+      timeout: 60000
     })
     return data
   }

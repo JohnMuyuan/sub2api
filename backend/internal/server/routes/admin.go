@@ -1061,6 +1061,8 @@ func registerImageStudioRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 		studio.GET("/sessions/:id", h.Admin.ImageStudio.GetSessionDetail)
 		studio.PATCH("/sessions/:id", h.Admin.ImageStudio.UpdateSession)
 		studio.DELETE("/sessions/:id", h.Admin.ImageStudio.DeleteSession)
+		studio.GET("/turns/:id", h.Admin.ImageStudio.GetTurn)
+		studio.POST("/turns/:id/cancel", h.Admin.ImageStudio.CancelTurn)
 		studio.DELETE("/turns/:id", h.Admin.ImageStudio.DeleteTurn)
 		studio.GET("/gallery", h.Admin.ImageStudio.ListGallery)
 		studio.POST("/generate", h.Admin.ImageStudio.Generate)

@@ -124,6 +124,32 @@ func (h *ImageStudioHandler) DeleteSession(c *gin.Context) {
 	response.Success(c, gin.H{"deleted": true})
 }
 
+func (h *ImageStudioHandler) GetTurn(c *gin.Context) {
+	id, ok := parsePositiveIDParam(c, "id")
+	if !ok {
+		return
+	}
+	turn, err := h.svc.GetTurn(c.Request.Context(), id)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, turn)
+}
+
+func (h *ImageStudioHandler) CancelTurn(c *gin.Context) {
+	id, ok := parsePositiveIDParam(c, "id")
+	if !ok {
+		return
+	}
+	turn, err := h.svc.CancelTurn(c.Request.Context(), id)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, turn)
+}
+
 func (h *ImageStudioHandler) DeleteTurn(c *gin.Context) {
 	id, ok := parsePositiveIDParam(c, "id")
 	if !ok {

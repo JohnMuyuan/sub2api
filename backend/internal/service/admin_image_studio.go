@@ -40,12 +40,19 @@ import (
 )
 
 const (
-	imageStudioRouteGroup   = "group"
-	imageStudioRouteAccount = "account"
-	imageStudioInternalKey  = "Image Studio"
-	imageStudioAssetURLTTL  = 24 * time.Hour
-	imageStudioMaxRefBytes  = 20 << 20
-	imageStudioMaxFailovers = 3
+	imageStudioRouteGroup      = "group"
+	imageStudioRouteAccount    = "account"
+	imageStudioInternalKey     = "Image Studio"
+	imageStudioStatusRunning   = "running"
+	imageStudioStatusSucceeded = "succeeded"
+	imageStudioStatusFailed    = "failed"
+	imageStudioAssetURLTTL     = 24 * time.Hour
+	imageStudioTaskTimeout     = 30 * time.Minute
+	imageStudioMaxRefBytes     = 20 << 20
+	imageStudioMaxFailovers    = 3
+	imageStudioCancelReason    = "generation cancelled"
+	imageStudioTimeoutReason   = "generation timed out"
+	imageStudioRestartReason   = "server restarted while generating"
 )
 
 var (
@@ -77,9 +84,10 @@ type ImageStudioSession struct {
 	AspectRatio string            `json:"aspect_ratio"`
 	ImageSize   string            `json:"image_size"`
 	ImageCount  int               `json:"image_count"`
-	MultiTurn   bool              `json:"multi_turn"`
-	TurnCount   int               `json:"turn_count"`
-	LastModel   string            `json:"last_model,omitempty"`
+	MultiTurn    bool              `json:"multi_turn"`
+	TurnCount    int               `json:"turn_count"`
+	RunningCount int               `json:"running_count"`
+	LastModel    string            `json:"last_model,omitempty"`
 	CoverURL    string            `json:"cover_url,omitempty"`
 	CoverAsset  *ImageStudioAsset `json:"-"`
 	CreatedAt   time.Time         `json:"created_at"`
@@ -198,9 +206,17 @@ type AdminImageStudioRepository interface {
 	UpdateSession(ctx context.Context, session *ImageStudioSession) (*ImageStudioSession, error)
 	DeleteSession(ctx context.Context, id int64) ([]ImageStudioAsset, error)
 	CreateTurn(ctx context.Context, turn *ImageStudioTurn) (*ImageStudioTurn, error)
+	GetTurn(ctx context.Context, turnID int64) (*ImageStudioTurn, error)
+	UpdateTurn(ctx context.Context, turn *ImageStudioTurn) (*ImageStudioTurn, error)
 	ListTurnsBySession(ctx context.Context, sessionID int64) ([]*ImageStudioTurn, error)
 	DeleteTurn(ctx context.Context, turnID int64) ([]ImageStudioAsset, error)
+	FailRunningTurns(ctx context.Context, reason string) error
 	ListGalleryTurns(ctx context.Context, search string, offset, limit int) ([]*ImageStudioGalleryTurnRow, int64, error)
+}
+
+type activeStudioTask struct {
+	sessionID int64
+	cancel    context.CancelFunc
 }
 
 type AdminImageStudioService struct {
@@ -217,6 +233,11 @@ type AdminImageStudioService struct {
 	cfg             *config.Config
 
 	internalKeyMu sync.Mutex
+	recoverMu     sync.Mutex
+	recovered     bool
+	activeMu      sync.Mutex
+	activeTasks   map[int64]activeStudioTask
+	batchRunner   func(ctx context.Context, group *Group, account *Account, model, prompt, aspectRatio, imageSize string, count int, refs []studioBinaryRef, history []studioTurnText) (*studioAccountRunResult, error)
 }
 
 func NewAdminImageStudioService(
@@ -244,6 +265,7 @@ func NewAdminImageStudioService(
 		antigravitySvc:  antigravitySvc,
 		storageSettings: storageSettings,
 		cfg:             cfg,
+		activeTasks:     make(map[int64]activeStudioTask),
 	}
 }
 
@@ -528,7 +550,64 @@ func (s *AdminImageStudioService) GetCatalog(ctx context.Context) (*ImageStudioC
 	return &catalog, nil
 }
 
+func (s *AdminImageStudioService) recoverStaleRunningTurns() {
+	if s.repo == nil {
+		return
+	}
+	s.recoverMu.Lock()
+	defer s.recoverMu.Unlock()
+	if s.recovered {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := s.repo.FailRunningTurns(ctx, imageStudioRestartReason); err != nil {
+		logger.LegacyPrintf("service.admin_image_studio", "recover running turns failed: %v", err)
+		return
+	}
+	s.recovered = true
+}
+
+func (s *AdminImageStudioService) registerActiveTask(turnID, sessionID int64, cancel context.CancelFunc) {
+	s.activeMu.Lock()
+	defer s.activeMu.Unlock()
+	if s.activeTasks == nil {
+		s.activeTasks = make(map[int64]activeStudioTask)
+	}
+	s.activeTasks[turnID] = activeStudioTask{sessionID: sessionID, cancel: cancel}
+}
+
+func (s *AdminImageStudioService) unregisterActiveTask(turnID int64) {
+	s.activeMu.Lock()
+	defer s.activeMu.Unlock()
+	delete(s.activeTasks, turnID)
+}
+
+func (s *AdminImageStudioService) cancelActiveTurn(turnID int64) {
+	s.activeMu.Lock()
+	task, ok := s.activeTasks[turnID]
+	s.activeMu.Unlock()
+	if ok && task.cancel != nil {
+		task.cancel()
+	}
+}
+
+func (s *AdminImageStudioService) cancelActiveSessionTurns(sessionID int64) {
+	s.activeMu.Lock()
+	var cancels []context.CancelFunc
+	for _, task := range s.activeTasks {
+		if task.sessionID == sessionID && task.cancel != nil {
+			cancels = append(cancels, task.cancel)
+		}
+	}
+	s.activeMu.Unlock()
+	for _, cancel := range cancels {
+		cancel()
+	}
+}
+
 func (s *AdminImageStudioService) ListSessions(ctx context.Context, search string, limit int) ([]*ImageStudioSession, error) {
+	s.recoverStaleRunningTurns()
 	sessions, err := s.repo.ListSessions(ctx, search, limit)
 	if err != nil {
 		return nil, err
@@ -560,6 +639,7 @@ func (s *AdminImageStudioService) CreateSession(ctx context.Context, userID int6
 }
 
 func (s *AdminImageStudioService) GetSessionDetail(ctx context.Context, sessionID int64) (*ImageStudioSessionDetail, error) {
+	s.recoverStaleRunningTurns()
 	sess, err := s.repo.GetSession(ctx, sessionID)
 	if err != nil {
 		return nil, err
@@ -602,6 +682,7 @@ func (s *AdminImageStudioService) UpdateSession(ctx context.Context, sessionID i
 }
 
 func (s *AdminImageStudioService) DeleteSession(ctx context.Context, sessionID int64) error {
+	s.cancelActiveSessionTurns(sessionID)
 	assets, err := s.repo.DeleteSession(ctx, sessionID)
 	if err != nil {
 		return err
@@ -610,7 +691,62 @@ func (s *AdminImageStudioService) DeleteSession(ctx context.Context, sessionID i
 	return nil
 }
 
+func (s *AdminImageStudioService) GetTurn(ctx context.Context, turnID int64) (*ImageStudioTurn, error) {
+	s.recoverStaleRunningTurns()
+	turn, err := s.repo.GetTurn(ctx, turnID)
+	if err != nil {
+		return nil, err
+	}
+	if turn == nil {
+		return nil, ErrImageStudioTurnNotFound
+	}
+	return s.decorateTurn(turn), nil
+}
+
+func (s *AdminImageStudioService) CancelTurn(ctx context.Context, turnID int64) (*ImageStudioTurn, error) {
+	s.recoverStaleRunningTurns()
+	existing, err := s.repo.GetTurn(ctx, turnID)
+	if err != nil {
+		return nil, err
+	}
+	if existing == nil {
+		return nil, ErrImageStudioTurnNotFound
+	}
+	if existing.Status != imageStudioStatusRunning {
+		return s.decorateTurn(existing), nil
+	}
+
+	s.cancelActiveTurn(turnID)
+
+	latencyMs := time.Since(existing.CreatedAt).Milliseconds()
+	if latencyMs < 0 {
+		latencyMs = 0
+	}
+	cancelled := *existing
+	cancelled.Status = imageStudioStatusFailed
+	cancelled.ErrorMessage = imageStudioCancelReason
+	cancelled.LatencyMs = latencyMs
+	cancelled.OutputAssets = []ImageStudioAsset{}
+
+	updated, err := s.repo.UpdateTurn(ctx, &cancelled)
+	if err != nil {
+		return nil, err
+	}
+	if updated != nil {
+		return s.decorateTurn(updated), nil
+	}
+	latest, err := s.repo.GetTurn(ctx, turnID)
+	if err != nil {
+		return nil, err
+	}
+	if latest == nil {
+		return nil, ErrImageStudioTurnNotFound
+	}
+	return s.decorateTurn(latest), nil
+}
+
 func (s *AdminImageStudioService) DeleteTurn(ctx context.Context, turnID int64) error {
+	s.cancelActiveTurn(turnID)
 	assets, err := s.repo.DeleteTurn(ctx, turnID)
 	if err != nil {
 		return err
@@ -680,6 +816,8 @@ type studioAccountRunResult struct {
 }
 
 func (s *AdminImageStudioService) Generate(ctx context.Context, userID int64, in ImageStudioGenerateInput) (*ImageStudioGenerateResult, error) {
+	s.recoverStaleRunningTurns()
+
 	prompt := strings.TrimSpace(in.Prompt)
 	if prompt == "" {
 		return nil, infraerrors.BadRequest("PROMPT_REQUIRED", "prompt is required")
@@ -692,6 +830,43 @@ func (s *AdminImageStudioService) Generate(ctx context.Context, userID int64, in
 	aspectRatio := normalizeStudioAspectRatio(in.AspectRatio)
 	imageSize := normalizeStudioImageSize(in.ImageSize)
 	count := clampStudioCount(in.Count)
+
+	var selectedGroup *Group
+	var directAccount *Account
+	var candidates []Account
+	if routeMode == imageStudioRouteAccount {
+		if in.AccountID == nil || *in.AccountID <= 0 {
+			return nil, infraerrors.BadRequest("ACCOUNT_REQUIRED", "account_id is required")
+		}
+		acc, err := s.accountRepo.GetByID(ctx, *in.AccountID)
+		if err != nil || acc == nil {
+			return nil, ErrAccountNotFound
+		}
+		if !acc.IsActive() {
+			return nil, infraerrors.BadRequest("ACCOUNT_INACTIVE", "selected account is not active")
+		}
+		directAccount = acc
+	} else {
+		if in.GroupID == nil || *in.GroupID <= 0 {
+			return nil, infraerrors.BadRequest("GROUP_REQUIRED", "group_id is required")
+		}
+		grp, err := s.groupRepo.GetByID(ctx, *in.GroupID)
+		if err != nil || grp == nil {
+			return nil, ErrGroupNotFound
+		}
+		if !grp.IsActive() {
+			return nil, infraerrors.BadRequest("GROUP_INACTIVE", "selected group is not active")
+		}
+		if grp.ModelAllowlistEnabled() && !grp.ModelAllowlist.Allows(model) {
+			return nil, infraerrors.Forbidden("MODEL_NOT_ALLOWED", fmt.Sprintf("model %s is not allowed by group %s", model, grp.Name))
+		}
+		selectedGroup = grp
+		list, candErr := s.selectGroupCandidates(ctx, grp, model)
+		if candErr != nil {
+			return nil, candErr
+		}
+		candidates = list
+	}
 
 	var sess *ImageStudioSession
 	var priorTurns []*ImageStudioTurn
@@ -742,7 +917,7 @@ func (s *AdminImageStudioService) Generate(ctx context.Context, userID int64, in
 	var history []studioTurnText
 	if in.MultiTurn && len(priorTurns) > 0 {
 		for _, pt := range priorTurns {
-			if pt.Status == "succeeded" && strings.TrimSpace(pt.Prompt) != "" {
+			if pt.Status == imageStudioStatusSucceeded && strings.TrimSpace(pt.Prompt) != "" {
 				history = append(history, studioTurnText{
 					UserPrompt:   pt.Prompt,
 					ResponseText: pt.ResponseText,
@@ -754,56 +929,6 @@ func (s *AdminImageStudioService) Generate(ctx context.Context, userID int64, in
 		}
 	}
 
-	started := time.Now()
-	var selectedGroup *Group
-	var usedAccount *Account
-	var runRes *studioAccountRunResult
-	var execErr error
-
-	if routeMode == imageStudioRouteAccount {
-		if in.AccountID == nil || *in.AccountID <= 0 {
-			return nil, infraerrors.BadRequest("ACCOUNT_REQUIRED", "account_id is required")
-		}
-		acc, err := s.accountRepo.GetByID(ctx, *in.AccountID)
-		if err != nil || acc == nil {
-			return nil, ErrAccountNotFound
-		}
-		if !acc.IsActive() {
-			return nil, infraerrors.BadRequest("ACCOUNT_INACTIVE", "selected account is not active")
-		}
-		usedAccount = acc
-		runRes, execErr = s.executeAccountBatch(ctx, nil, acc, model, prompt, aspectRatio, imageSize, count, refs, history)
-	} else {
-		if in.GroupID == nil || *in.GroupID <= 0 {
-			return nil, infraerrors.BadRequest("GROUP_REQUIRED", "group_id is required")
-		}
-		grp, err := s.groupRepo.GetByID(ctx, *in.GroupID)
-		if err != nil || grp == nil {
-			return nil, ErrGroupNotFound
-		}
-		if !grp.IsActive() {
-			return nil, infraerrors.BadRequest("GROUP_INACTIVE", "selected group is not active")
-		}
-		if grp.ModelAllowlistEnabled() && !grp.ModelAllowlist.Allows(model) {
-			return nil, infraerrors.Forbidden("MODEL_NOT_ALLOWED", fmt.Sprintf("model %s is not allowed by group %s", model, grp.Name))
-		}
-		selectedGroup = grp
-		candidates, candErr := s.selectGroupCandidates(ctx, grp, model)
-		if candErr != nil {
-			return nil, candErr
-		}
-		maxTries := min(len(candidates), imageStudioMaxFailovers)
-		for i := 0; i < maxTries; i++ {
-			candidate := &candidates[i]
-			usedAccount = candidate
-			runRes, execErr = s.executeAccountBatch(ctx, grp, candidate, model, prompt, aspectRatio, imageSize, count, refs, history)
-			if execErr == nil && runRes != nil && len(runRes.Outputs) > 0 {
-				break
-			}
-		}
-	}
-
-	latencyMs := time.Since(started).Milliseconds()
 	refAssets := make([]ImageStudioAsset, 0, len(refs))
 	for _, r := range refs {
 		refAssets = append(refAssets, r.Asset)
@@ -818,52 +943,31 @@ func (s *AdminImageStudioService) Generate(ctx context.Context, userID int64, in
 		AspectRatio:     aspectRatio,
 		ImageSize:       imageSize,
 		RequestedCount:  count,
-		LatencyMs:       latencyMs,
+		Status:          imageStudioStatusRunning,
 		ReferenceAssets: refAssets,
+		OutputAssets:    []ImageStudioAsset{},
 	}
 	if selectedGroup != nil {
 		gid := selectedGroup.ID
 		turn.GroupID = &gid
 		turn.GroupName = selectedGroup.Name
 	}
-	if usedAccount != nil {
-		aid := usedAccount.ID
+	if directAccount != nil {
+		aid := directAccount.ID
 		turn.AccountID = &aid
-		turn.AccountName = usedAccount.Name
-		turn.Platform = usedAccount.Platform
+		turn.AccountName = directAccount.Name
+		turn.Platform = directAccount.Platform
 	}
-
-	if execErr != nil || runRes == nil || len(runRes.Outputs) == 0 {
-		msg := "upstream returned no images"
-		if execErr != nil {
-			msg = execErr.Error()
-		}
-		turn.Status = "failed"
-		turn.ErrorMessage = truncateStudioRunes(msg, 500)
-		_, _ = s.repo.CreateTurn(ctx, turn)
-		return nil, infraerrors.New(http.StatusBadGateway, "IMAGE_GENERATION_FAILED", msg)
-	}
-
-	outAssets := make([]ImageStudioAsset, 0, len(runRes.Outputs))
-	for i, raw := range runRes.Outputs {
-		label := fmt.Sprintf("#%d", i+1)
-		savedAsset, saveErr := s.saveAsset(ctx, raw.MimeType, label, raw.RevisedPrompt, raw.Data)
-		if saveErr != nil {
-			return nil, saveErr
-		}
-		outAssets = append(outAssets, savedAsset)
-	}
-
-	turn.Status = "succeeded"
-	turn.UpstreamModel = runRes.UpstreamModel
-	turn.ResponseText = strings.TrimSpace(runRes.ResponseText)
-	turn.OutputAssets = outAssets
 
 	savedTurn, err := s.repo.CreateTurn(ctx, turn)
 	if err != nil {
 		return nil, err
 	}
-	s.recordStudioUsageBestEffort(userID, selectedGroup, usedAccount, savedTurn)
+
+	taskCtx, cancel := context.WithTimeout(context.Background(), imageStudioTaskTimeout)
+	s.registerActiveTask(savedTurn.ID, sess.ID, cancel)
+	turnSnapshot := *savedTurn
+	go s.runTurnAsync(taskCtx, cancel, userID, turnSnapshot, selectedGroup, directAccount, candidates, refs, history, time.Now())
 
 	refreshedSess, _ := s.repo.GetSession(ctx, sess.ID)
 	if refreshedSess == nil {
@@ -873,6 +977,143 @@ func (s *AdminImageStudioService) Generate(ctx context.Context, userID int64, in
 		Session: s.decorateSession(refreshedSess),
 		Turn:    s.decorateTurn(savedTurn),
 	}, nil
+}
+
+func (s *AdminImageStudioService) runTurnAsync(
+	taskCtx context.Context,
+	cancel context.CancelFunc,
+	userID int64,
+	turn ImageStudioTurn,
+	selectedGroup *Group,
+	directAccount *Account,
+	candidates []Account,
+	refs []studioBinaryRef,
+	history []studioTurnText,
+	started time.Time,
+) {
+	defer s.unregisterActiveTask(turn.ID)
+	defer cancel()
+	defer func() {
+		if r := recover(); r != nil {
+			logger.LegacyPrintf("service.admin_image_studio", "turn=%d panic: %v", turn.ID, r)
+			failed := turn
+			failed.Status = imageStudioStatusFailed
+			failed.ErrorMessage = truncateStudioRunes(fmt.Sprintf("internal error: %v", r), 500)
+			failed.LatencyMs = time.Since(started).Milliseconds()
+			failed.OutputAssets = []ImageStudioAsset{}
+			persistCtx, persistCancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer persistCancel()
+			_, _ = s.repo.UpdateTurn(persistCtx, &failed)
+		}
+	}()
+
+	runBatch := s.executeAccountBatch
+	if s.batchRunner != nil {
+		runBatch = s.batchRunner
+	}
+
+	var usedAccount *Account
+	var runRes *studioAccountRunResult
+	var execErr error
+
+	if turn.RouteMode == imageStudioRouteAccount {
+		usedAccount = directAccount
+		runRes, execErr = runBatch(taskCtx, nil, directAccount, turn.Model, turn.Prompt, turn.AspectRatio, turn.ImageSize, turn.RequestedCount, refs, history)
+	} else {
+		maxTries := min(len(candidates), imageStudioMaxFailovers)
+		for i := 0; i < maxTries; i++ {
+			if taskCtx.Err() != nil {
+				execErr = taskCtx.Err()
+				break
+			}
+			candidate := candidates[i]
+			usedAccount = &candidate
+			runRes, execErr = runBatch(taskCtx, selectedGroup, &candidate, turn.Model, turn.Prompt, turn.AspectRatio, turn.ImageSize, turn.RequestedCount, refs, history)
+			if execErr == nil && runRes != nil && len(runRes.Outputs) > 0 {
+				break
+			}
+		}
+	}
+
+	update := turn
+	update.LatencyMs = time.Since(started).Milliseconds()
+	if usedAccount != nil {
+		aid := usedAccount.ID
+		update.AccountID = &aid
+		update.AccountName = usedAccount.Name
+		update.Platform = usedAccount.Platform
+	}
+
+	persistFailure := func(msg string) {
+		update.Status = imageStudioStatusFailed
+		update.ErrorMessage = truncateStudioRunes(msg, 500)
+		update.OutputAssets = []ImageStudioAsset{}
+		persistCtx, persistCancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer persistCancel()
+		if _, err := s.repo.UpdateTurn(persistCtx, &update); err != nil {
+			logger.LegacyPrintf("service.admin_image_studio", "turn=%d persist failure failed: %v", turn.ID, err)
+		}
+	}
+
+	if errors.Is(taskCtx.Err(), context.Canceled) {
+		persistFailure(imageStudioCancelReason)
+		return
+	}
+	if errors.Is(taskCtx.Err(), context.DeadlineExceeded) {
+		persistFailure(imageStudioTimeoutReason)
+		return
+	}
+	if execErr != nil || runRes == nil || len(runRes.Outputs) == 0 {
+		msg := "upstream returned no images"
+		if execErr != nil {
+			msg = execErr.Error()
+		}
+		persistFailure(msg)
+		return
+	}
+
+	saveCtx, saveCancel := context.WithTimeout(context.Background(), 60*time.Second)
+	outAssets := make([]ImageStudioAsset, 0, len(runRes.Outputs))
+	for i, raw := range runRes.Outputs {
+		if taskCtx.Err() != nil {
+			saveCancel()
+			s.cleanupLocalFiles(outAssets)
+			if errors.Is(taskCtx.Err(), context.Canceled) {
+				persistFailure(imageStudioCancelReason)
+			} else {
+				persistFailure(imageStudioTimeoutReason)
+			}
+			return
+		}
+		label := fmt.Sprintf("#%d", i+1)
+		savedAsset, saveErr := s.saveAsset(saveCtx, raw.MimeType, label, raw.RevisedPrompt, raw.Data)
+		if saveErr != nil {
+			saveCancel()
+			s.cleanupLocalFiles(outAssets)
+			persistFailure(saveErr.Error())
+			return
+		}
+		outAssets = append(outAssets, savedAsset)
+	}
+	saveCancel()
+
+	update.Status = imageStudioStatusSucceeded
+	update.UpstreamModel = runRes.UpstreamModel
+	update.ResponseText = strings.TrimSpace(runRes.ResponseText)
+	update.ErrorMessage = ""
+	update.OutputAssets = outAssets
+
+	persistCtx, persistCancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer persistCancel()
+	updated, err := s.repo.UpdateTurn(persistCtx, &update)
+	if err != nil || updated == nil {
+		s.cleanupLocalFiles(outAssets)
+		if err != nil {
+			logger.LegacyPrintf("service.admin_image_studio", "turn=%d persist result failed: %v", turn.ID, err)
+		}
+		return
+	}
+	s.recordStudioUsageBestEffort(userID, selectedGroup, usedAccount, updated)
 }
 
 func (s *AdminImageStudioService) prepareReferenceImages(

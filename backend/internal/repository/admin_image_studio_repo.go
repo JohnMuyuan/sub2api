@@ -53,12 +53,14 @@ func (r *adminImageStudioRepository) GetSession(ctx context.Context, id int64) (
 			s.model, s.aspect_ratio, s.image_size, s.image_count, s.multi_turn,
 			s.created_at, s.updated_at,
 			COALESCE(stats.turn_count, 0),
+			COALESCE(stats.running_count, 0),
 			COALESCE(stats.last_model, ''),
 			COALESCE(stats.cover_assets, '[]'::jsonb)
 		FROM admin_image_studio_sessions s
 		LEFT JOIN LATERAL (
 			SELECT
 				COUNT(*)::int AS turn_count,
+				COUNT(*) FILTER (WHERE t.status = 'running')::int AS running_count,
 				(SELECT t2.model FROM admin_image_studio_turns t2 WHERE t2.session_id = s.id ORDER BY t2.id DESC LIMIT 1) AS last_model,
 				(SELECT t3.output_assets FROM admin_image_studio_turns t3 WHERE t3.session_id = s.id AND jsonb_array_length(t3.output_assets) > 0 ORDER BY t3.id DESC LIMIT 1) AS cover_assets
 			FROM admin_image_studio_turns t
@@ -80,12 +82,14 @@ func (r *adminImageStudioRepository) ListSessions(ctx context.Context, search st
 			s.model, s.aspect_ratio, s.image_size, s.image_count, s.multi_turn,
 			s.created_at, s.updated_at,
 			COALESCE(stats.turn_count, 0),
+			COALESCE(stats.running_count, 0),
 			COALESCE(stats.last_model, ''),
 			COALESCE(stats.cover_assets, '[]'::jsonb)
 		FROM admin_image_studio_sessions s
 		LEFT JOIN LATERAL (
 			SELECT
 				COUNT(*)::int AS turn_count,
+				COUNT(*) FILTER (WHERE t.status = 'running')::int AS running_count,
 				(SELECT t2.model FROM admin_image_studio_turns t2 WHERE t2.session_id = s.id ORDER BY t2.id DESC LIMIT 1) AS last_model,
 				(SELECT t3.output_assets FROM admin_image_studio_turns t3 WHERE t3.session_id = s.id AND jsonb_array_length(t3.output_assets) > 0 ORDER BY t3.id DESC LIMIT 1) AS cover_assets
 			FROM admin_image_studio_turns t
@@ -256,6 +260,99 @@ func (r *adminImageStudioRepository) CreateTurn(ctx context.Context, turn *servi
 	return &saved, nil
 }
 
+func (r *adminImageStudioRepository) GetTurn(ctx context.Context, turnID int64) (*service.ImageStudioTurn, error) {
+	const query = `
+		SELECT
+			id, session_id, user_id, prompt, model, upstream_model,
+			route_mode, group_id, group_name, account_id, account_name, platform,
+			aspect_ratio, image_size, requested_count, status,
+			response_text, error_message, latency_ms, reference_assets, output_assets, created_at
+		FROM admin_image_studio_turns
+		WHERE id = $1
+	`
+	turn, err := scanStudioTurn(r.db.QueryRowContext(ctx, query, turnID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	return turn, err
+}
+
+func (r *adminImageStudioRepository) UpdateTurn(ctx context.Context, turn *service.ImageStudioTurn) (*service.ImageStudioTurn, error) {
+	outJSON, err := json.Marshal(nonNilStudioAssets(turn.OutputAssets))
+	if err != nil {
+		return nil, err
+	}
+
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	const updateSQL = `
+		UPDATE admin_image_studio_turns
+		SET upstream_model = $2,
+			group_id = $3,
+			group_name = $4,
+			account_id = $5,
+			account_name = $6,
+			platform = $7,
+			status = $8,
+			response_text = $9,
+			error_message = $10,
+			latency_ms = $11,
+			output_assets = $12::jsonb
+		WHERE id = $1 AND status = 'running'
+		RETURNING
+			id, session_id, user_id, prompt, model, upstream_model,
+			route_mode, group_id, group_name, account_id, account_name, platform,
+			aspect_ratio, image_size, requested_count, status,
+			response_text, error_message, latency_ms, reference_assets, output_assets, created_at
+	`
+	updated, err := scanStudioTurn(tx.QueryRowContext(
+		ctx,
+		updateSQL,
+		turn.ID,
+		turn.UpstreamModel,
+		turn.GroupID,
+		turn.GroupName,
+		turn.AccountID,
+		turn.AccountName,
+		turn.Platform,
+		turn.Status,
+		turn.ResponseText,
+		turn.ErrorMessage,
+		turn.LatencyMs,
+		string(outJSON),
+	))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	if _, err := tx.ExecContext(ctx, `UPDATE admin_image_studio_sessions SET updated_at = NOW() WHERE id = $1`, updated.SessionID); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return updated, nil
+}
+
+func (r *adminImageStudioRepository) FailRunningTurns(ctx context.Context, reason string) error {
+	const query = `
+		UPDATE admin_image_studio_turns
+		SET status = 'failed',
+			error_message = $1,
+			latency_ms = GREATEST(0, (EXTRACT(EPOCH FROM (NOW() - created_at)) * 1000)::bigint)
+		WHERE status = 'running'
+	`
+	_, err := r.db.ExecContext(ctx, query, reason)
+	return err
+}
+
 func (r *adminImageStudioRepository) ListTurnsBySession(ctx context.Context, sessionID int64) ([]*service.ImageStudioTurn, error) {
 	const query = `
 		SELECT
@@ -417,6 +514,7 @@ func scanStudioSessionScanner(scanner studioRowScanner) (*service.ImageStudioSes
 		&s.CreatedAt,
 		&s.UpdatedAt,
 		&s.TurnCount,
+		&s.RunningCount,
 		&s.LastModel,
 		&coverRaw,
 	)
