@@ -78,6 +78,15 @@ func (s *adminServiceImpl) validateOpenAIProxySettingsChange(ctx context.Context
 	if !supplied && len(ids) == 0 {
 		return nil
 	}
+	if _, scoped := ObserverGroupIDs(ctx); scoped {
+		unchanged := previous != nil &&
+			previous.Extra[OpenAIProxyModeKey] == rawMode &&
+			slices.Equal(previous.OpenAIRequestProxyIDs(), ids)
+		if !unchanged {
+			return ErrObserverScope
+		}
+		return nil
+	}
 	if !supplied {
 		return infraerrors.BadRequest("INVALID_OPENAI_PROXY_MODE", "OpenAI proxy IDs require an explicit proxy mode")
 	}

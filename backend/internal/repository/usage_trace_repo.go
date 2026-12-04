@@ -7,6 +7,7 @@ import (
 	"errors"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/usagetrace"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -54,15 +55,15 @@ func (r *usageTraceRepository) Save(ctx context.Context, rec *usagetrace.Record)
 			$14::jsonb, $15::jsonb, $16::jsonb, $17::jsonb, $18
 		)`,
 		usageLogID,
-		rec.RequestID,
+		truncateTraceVarchar(rec.RequestID, 160),
 		rec.APIKeyID,
 		rec.UserID,
 		rec.AccountID,
-		rec.Model,
-		rec.UpstreamModel,
-		rec.InboundEndpoint,
+		truncateTraceVarchar(rec.Model, 160),
+		truncateTraceVarchar(rec.UpstreamModel, 160),
+		truncateTraceVarchar(rec.InboundEndpoint, 255),
 		rec.UpstreamURL,
-		rec.HTTPMethod,
+		truncateTraceVarchar(rec.HTTPMethod, 16),
 		rec.UpstreamStatus,
 		rec.Prompt,
 		rec.ResponseText,
@@ -133,13 +134,10 @@ func (r *usageTraceRepository) FindByUsageLogOrRequest(ctx context.Context, usag
 		return nil, nil
 	}
 	if apiKeyID > 0 {
-		rec, err := scanRow(r.db.QueryRowContext(ctx,
+		return scanRow(r.db.QueryRowContext(ctx,
 			`SELECT `+selectCols+` FROM usage_request_traces WHERE request_id = $1 AND api_key_id = $2 ORDER BY id DESC LIMIT 1`,
 			reqID, apiKeyID,
 		))
-		if err != nil || rec != nil {
-			return rec, err
-		}
 	}
 	return scanRow(r.db.QueryRowContext(ctx,
 		`SELECT `+selectCols+` FROM usage_request_traces WHERE request_id = $1 ORDER BY id DESC LIMIT 1`,
@@ -151,33 +149,57 @@ func (r *usageTraceRepository) PruneOlderThan(ctx context.Context, cutoff time.T
 	if r == nil || r.db == nil {
 		return nil, nil
 	}
-	rows, err := r.db.QueryContext(ctx, `
-		DELETE FROM usage_request_traces
-		WHERE created_at < $1
-		RETURNING media_assets`,
-		cutoff,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = rows.Close() }()
-
+	const pruneBatchLimit = 1000
 	var traceKeys []string
-	for rows.Next() {
-		var mediaBytes []byte
-		if scanErr := rows.Scan(&mediaBytes); scanErr != nil {
-			continue
+	for {
+		rows, err := r.db.QueryContext(ctx, `
+			DELETE FROM usage_request_traces
+			WHERE id IN (
+				SELECT id FROM usage_request_traces
+				WHERE created_at < $1
+				ORDER BY id
+				LIMIT $2
+			)
+			RETURNING media_assets`,
+			cutoff, pruneBatchLimit,
+		)
+		if err != nil {
+			return traceKeys, err
 		}
-		var assets []usagetrace.MediaAsset
-		if json.Unmarshal(mediaBytes, &assets) == nil {
-			for _, a := range assets {
-				if strings.HasPrefix(a.LocalKey, "traces/") {
-					traceKeys = append(traceKeys, a.LocalKey)
+		deleted := 0
+		for rows.Next() {
+			deleted++
+			var mediaBytes []byte
+			if scanErr := rows.Scan(&mediaBytes); scanErr != nil {
+				continue
+			}
+			var assets []usagetrace.MediaAsset
+			if json.Unmarshal(mediaBytes, &assets) == nil {
+				for _, a := range assets {
+					if strings.HasPrefix(a.LocalKey, "traces/") {
+						traceKeys = append(traceKeys, a.LocalKey)
+					}
 				}
 			}
 		}
+		rowErr := rows.Err()
+		_ = rows.Close()
+		if rowErr != nil {
+			return traceKeys, rowErr
+		}
+		if deleted < pruneBatchLimit {
+			break
+		}
 	}
-	return traceKeys, rows.Err()
+	return traceKeys, nil
+}
+
+func truncateTraceVarchar(s string, maxRunes int) string {
+	if maxRunes <= 0 || utf8.RuneCountInString(s) <= maxRunes {
+		return s
+	}
+	runes := []rune(s)
+	return string(runes[:maxRunes])
 }
 
 func ensureValidJSONBytes(raw []byte, fallback string) json.RawMessage {

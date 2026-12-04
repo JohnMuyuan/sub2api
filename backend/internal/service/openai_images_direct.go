@@ -271,8 +271,8 @@ func (s *OpenAIGatewayService) handleCodexDirectImagesNonStreamingResponse(resp 
 			body, _ = sjson.SetBytes(body, fmt.Sprintf("data.%d.model", i), clientModel)
 		}
 	}
-	for i, item := range gjson.GetBytes(body, "data").Array() {
-		if actualSize := detectOpenAIImageResultSize(item.Get("b64_json").String()); actualSize != "" {
+	for i := range results {
+		if actualSize := results[i].Size; actualSize != "" {
 			body, _ = sjson.SetBytes(body, fmt.Sprintf("data.%d.size", i), actualSize)
 			if i == 0 {
 				body, _ = sjson.SetBytes(body, "size", actualSize)
@@ -298,6 +298,7 @@ func (s *OpenAIGatewayService) handleCodexDirectImagesNonStreamingResponse(resp 
 			contentType = upstreamType
 		}
 	}
+	c.Header("Content-Type", contentType)
 	c.Data(resp.StatusCode, contentType, body)
 	return usage, len(results), openAIResponsesImageResultSizes(results), nil
 }

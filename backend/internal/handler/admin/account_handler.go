@@ -596,12 +596,12 @@ func (h *AccountHandler) buildOpenAIAccountSchedulerScores(
 			continue
 		}
 		for _, accountGroup := range account.AccountGroups {
-			if accountGroup.GroupID > 0 {
+			if accountGroup.GroupID > 0 && service.ObserverCanManageGroup(ctx, accountGroup.GroupID) {
 				groupIDs[accountGroup.GroupID] = struct{}{}
 			}
 		}
 		for _, groupID := range account.GroupIDs {
-			if groupID > 0 {
+			if groupID > 0 && service.ObserverCanManageGroup(ctx, groupID) {
 				groupIDs[groupID] = struct{}{}
 			}
 		}
@@ -666,7 +666,11 @@ func (h *AccountHandler) buildOpenAIAccountSchedulerScores(
 				AccountSchedulerScore: schedulerScore,
 			}
 			if groupID != nil {
-				groupScore.GroupName = groupNameByID[*groupID]
+				groupName := groupNameByID[*groupID]
+				if service.IsAccountViewerScope(ctx) {
+					groupName = service.RedactAccountViewerText(groupName)
+				}
+				groupScore.GroupName = groupName
 				if priority, ok := groupPriorityByAccount[accountID]; ok {
 					groupScore.GroupPriority = &priority
 				}
@@ -1492,6 +1496,14 @@ func (h *AccountHandler) Test(c *gin.Context) {
 	// Allow empty body, model_id is optional
 	_ = c.ShouldBindJSON(&req)
 
+	isAccountViewer := service.IsAccountViewerScope(c.Request.Context())
+	if isAccountViewer {
+		req.Prompt = ""
+		req.ImageDataURL = ""
+		req.AudioDataURL = ""
+		req.Mode = ""
+	}
+
 	opts := service.AccountTestOptions{
 		ImageDataURL: req.ImageDataURL,
 		AudioDataURL: req.AudioDataURL,
@@ -1505,7 +1517,7 @@ func (h *AccountHandler) Test(c *gin.Context) {
 		return
 	}
 
-	if h.rateLimitService != nil && !service.IsGatewayAccountTest(c.Request.Context()) {
+	if !isAccountViewer && h.rateLimitService != nil && !service.IsGatewayAccountTest(c.Request.Context()) {
 		if _, err := h.rateLimitService.RecoverAccountAfterSuccessfulTest(c.Request.Context(), accountID); err != nil {
 			_ = c.Error(err)
 		}

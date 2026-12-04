@@ -133,3 +133,44 @@ func TestBackupImportTamperingFailsBeforeDatabaseRestore(t *testing.T) {
 	require.Empty(t, dumper.restored)
 	require.Zero(t, restarts)
 }
+
+func TestBackupImportRejectsDisallowedPsqlMetaCommands(t *testing.T) {
+	t.Setenv("DATA_DIR", t.TempDir())
+	svc, _, _ := localBackupTestService(t)
+
+	disallowed := []struct {
+		name string
+		sql  string
+	}{
+		{"shell_escape", "\\! id\nSELECT 1;\n"},
+		{"inline_shell_escape", "SELECT 1; \\! whoami\n"},
+		{"copy_meta", "\\copy users FROM '/etc/passwd'\n"},
+		{"include_file", "\\i /tmp/evil.sql\n"},
+		{"restrict_with_spaces", "\\restrict abc; \\! id\n"},
+	}
+	for _, tc := range disallowed {
+		t.Run(tc.name, func(t *testing.T) {
+			data := testBackupZIP(t, []byte(tc.sql), nil, "")
+			_, err := svc.ImportLocalZIP(t.Context(), bytes.NewReader(data))
+			require.ErrorContains(t, err, "disallowed psql meta-command")
+		})
+	}
+
+	t.Run("allows_pg18_restrict_and_copy_data_backslashes", func(t *testing.T) {
+		safeSQL := strings.Join([]string{
+			"\\restrict AbCd1234xyz",
+			"SET statement_timeout = 0;",
+			"COPY public.notes (id, body) FROM stdin;",
+			"1\t\\! literal backslash inside COPY row",
+			"2\t\\i /not/a/command",
+			"\\.",
+			"\\unrestrict AbCd1234xyz",
+			"",
+		}, "\n")
+		sum := sha256.Sum256([]byte(safeSQL))
+		meta := localZIPManifest{Format: "sub2api", Version: 1, SQLSHA256: hex.EncodeToString(sum[:]), KeysInDatabase: true}
+		record, err := svc.ImportLocalZIP(t.Context(), bytes.NewReader(testBackupZIP(t, []byte(safeSQL), &meta, "")))
+		require.NoError(t, err)
+		require.True(t, record.Portable)
+	})
+}

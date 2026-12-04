@@ -1175,13 +1175,18 @@ func (r *groupRepository) GetAccountIDsByGroupIDs(ctx context.Context, groupIDs 
 
 // BindAccountsToGroup 将多个账号绑定到指定分组（批量插入，忽略已存在的绑定）
 func (r *groupRepository) BindAccountsToGroup(ctx context.Context, groupID int64, accountIDs []int64) error {
+	_, err := r.BindAccountsToGroupWithCount(ctx, groupID, accountIDs)
+	return err
+}
+
+func (r *groupRepository) BindAccountsToGroupWithCount(ctx context.Context, groupID int64, accountIDs []int64) (int64, error) {
 	if len(accountIDs) == 0 {
-		return nil
+		return 0, nil
 	}
 
 	tx, err := r.client.Tx(ctx)
 	if err != nil && !errors.Is(err, dbent.ErrTxStarted) {
-		return err
+		return 0, err
 	}
 	exec := sqlExecutor(r.client)
 	if tx != nil {
@@ -1189,49 +1194,113 @@ func (r *groupRepository) BindAccountsToGroup(ctx context.Context, groupID int64
 		exec = tx.Client()
 	}
 	if err := lockLiveGroups(ctx, exec, []int64{groupID}); err != nil {
-		return err
+		return 0, err
 	}
 
+	affected, err := r.bindAccountsLocked(ctx, exec, groupID, accountIDs)
+	if err != nil {
+		return 0, err
+	}
+	if tx != nil {
+		if err := tx.Commit(); err != nil {
+			return 0, err
+		}
+	}
+	return affected, nil
+}
+
+func (r *groupRepository) bindAccountsLocked(ctx context.Context, exec sqlExecutor, groupID int64, accountIDs []int64) (int64, error) {
 	// Account locks serialize bulk binding with a concurrently committed
 	// degradation action. Use a stable order for overlapping bulk operations.
 	accountIDs = uniquePositiveInt64s(accountIDs)
+	if len(accountIDs) == 0 {
+		return 0, nil
+	}
 	sort.Slice(accountIDs, func(i, j int) bool { return accountIDs[i] < accountIDs[j] })
 	allowedAccounts := make([]int64, 0, len(accountIDs))
 	for _, id := range accountIDs {
 		allowed, err := lockOAuthDegradationGroupBindings(ctx, exec, id, []int64{groupID})
 		if err != nil {
-			return err
+			return 0, err
 		}
 		if len(allowed) > 0 {
 			allowedAccounts = append(allowedAccounts, id)
 		}
 	}
-	accountIDs = allowedAccounts
+	if len(allowedAccounts) == 0 {
+		return 0, nil
+	}
+
+	// Re-verify platform & require_oauth_only inside the transaction under group/account locks.
+	var groupPlatform string
+	var requireOAuthOnly bool
+	groupRows, err := exec.QueryContext(ctx, `SELECT platform, COALESCE(require_oauth_only, FALSE) FROM groups WHERE id = $1 AND deleted_at IS NULL`, groupID)
+	if err != nil {
+		return 0, err
+	}
+	if !groupRows.Next() {
+		_ = groupRows.Close()
+		return 0, service.ErrGroupNotFound
+	}
+	if scanErr := groupRows.Scan(&groupPlatform, &requireOAuthOnly); scanErr != nil {
+		_ = groupRows.Close()
+		return 0, scanErr
+	}
+	_ = groupRows.Close()
+	if groupPlatform != service.PlatformComposite {
+		rows, err := exec.QueryContext(ctx, `SELECT id, platform, type FROM accounts WHERE id = ANY($1) AND deleted_at IS NULL`, pq.Array(allowedAccounts))
+		if err != nil {
+			return 0, err
+		}
+		for rows.Next() {
+			var accID int64
+			var accPlatform, accType string
+			if scanErr := rows.Scan(&accID, &accPlatform, &accType); scanErr != nil {
+				_ = rows.Close()
+				return 0, scanErr
+			}
+			if accPlatform != groupPlatform && accPlatform != service.PlatformGateway {
+				_ = rows.Close()
+				return 0, fmt.Errorf("account #%d platform (%s) does not match group platform (%s)", accID, accPlatform, groupPlatform)
+			}
+			if requireOAuthOnly && accType != service.AccountTypeOAuth && accType != service.AccountTypeSetupToken {
+				_ = rows.Close()
+				return 0, fmt.Errorf("group requires OAuth/SetupToken accounts only; account #%d is %s", accID, accType)
+			}
+		}
+		if rowErr := rows.Err(); rowErr != nil {
+			_ = rows.Close()
+			return 0, rowErr
+		}
+		_ = rows.Close()
+	}
 
 	// 使用 INSERT ... ON CONFLICT DO NOTHING 忽略已存在的绑定
-	_, err = exec.ExecContext(
+	res, err := exec.ExecContext(
 		ctx,
 		`INSERT INTO account_groups (account_id, group_id, priority, created_at)
 		 SELECT unnest($1::bigint[]), $2, 50, NOW()
 		 ON CONFLICT (account_id, group_id) DO NOTHING`,
-		pq.Array(accountIDs),
+		pq.Array(allowedAccounts),
 		groupID,
 	)
 	if err != nil {
-		return err
+		return 0, err
 	}
-	if tx != nil {
-		if err := tx.Commit(); err != nil {
-			return err
+	affected, _ := res.RowsAffected()
+	if affected > 0 {
+		if err := enqueueSchedulerOutbox(ctx, exec, service.SchedulerOutboxEventGroupChanged, nil, &groupID, nil); err != nil {
+			return 0, fmt.Errorf("enqueue bind accounts group event: %w", err)
+		}
+		payload := map[string]any{
+			"account_ids": allowedAccounts,
+			"group_ids":   []int64{groupID},
+		}
+		if err := enqueueSchedulerOutbox(ctx, exec, service.SchedulerOutboxEventAccountBulkChanged, nil, nil, payload); err != nil {
+			return 0, fmt.Errorf("enqueue bind accounts bulk event: %w", err)
 		}
 	}
-
-	// 发送调度器事件
-	if err := enqueueSchedulerOutbox(ctx, r.sql, service.SchedulerOutboxEventGroupChanged, nil, &groupID, nil); err != nil {
-		logger.LegacyPrintf("repository.group", "[SchedulerOutbox] enqueue bind accounts to group failed: group=%d err=%v", groupID, err)
-	}
-
-	return nil
+	return affected, nil
 }
 
 // UnbindAccountsFromGroup 从指定分组批量解绑账号（保留这些账号在其他分组的绑定以及其他账号在本分组的优先级/模型限制）
@@ -1254,6 +1323,23 @@ func (r *groupRepository) UnbindAccountsFromGroup(ctx context.Context, groupID i
 		return 0, err
 	}
 
+	affected, err := r.unbindAccountsLocked(ctx, exec, groupID, accountIDs)
+	if err != nil {
+		return 0, err
+	}
+	if tx != nil {
+		if err := tx.Commit(); err != nil {
+			return 0, err
+		}
+	}
+	return affected, nil
+}
+
+func (r *groupRepository) unbindAccountsLocked(ctx context.Context, exec sqlExecutor, groupID int64, accountIDs []int64) (int64, error) {
+	accountIDs = uniquePositiveInt64s(accountIDs)
+	if groupID <= 0 || len(accountIDs) == 0 {
+		return 0, nil
+	}
 	res, err := exec.ExecContext(
 		ctx,
 		`DELETE FROM account_groups WHERE group_id = $1 AND account_id = ANY($2)`,
@@ -1265,26 +1351,70 @@ func (r *groupRepository) UnbindAccountsFromGroup(ctx context.Context, groupID i
 	}
 	affected, _ := res.RowsAffected()
 
-	if tx != nil {
-		if err := tx.Commit(); err != nil {
-			return 0, err
-		}
-	}
-
 	if affected > 0 {
-		if err := enqueueSchedulerOutbox(ctx, r.sql, service.SchedulerOutboxEventGroupChanged, nil, &groupID, nil); err != nil {
-			logger.LegacyPrintf("repository.group", "[SchedulerOutbox] enqueue unbind accounts from group failed: group=%d err=%v", groupID, err)
+		if err := enqueueSchedulerOutbox(ctx, exec, service.SchedulerOutboxEventGroupChanged, nil, &groupID, nil); err != nil {
+			return 0, fmt.Errorf("enqueue unbind accounts group event: %w", err)
 		}
 		payload := map[string]any{
 			"account_ids": accountIDs,
 			"group_ids":   []int64{groupID},
 		}
-		if err := enqueueSchedulerOutbox(ctx, r.sql, service.SchedulerOutboxEventAccountBulkChanged, nil, nil, payload); err != nil {
-			logger.LegacyPrintf("repository.group", "[SchedulerOutbox] enqueue unbind accounts bulk change failed: group=%d err=%v", groupID, err)
+		if err := enqueueSchedulerOutbox(ctx, exec, service.SchedulerOutboxEventAccountBulkChanged, nil, nil, payload); err != nil {
+			return 0, fmt.Errorf("enqueue unbind accounts bulk event: %w", err)
 		}
 	}
 
 	return affected, nil
+}
+
+// ApplyBulkGroupMutation atomically applies a narrow model_allowlist update plus account
+// bind/unbind mutations for a single group within one DB transaction, avoiding partial states
+// and preventing lost updates to unrelated group columns.
+func (r *groupRepository) ApplyBulkGroupMutation(
+	ctx context.Context,
+	groupID int64,
+	allowlist *service.GroupModelAllowlist,
+	addAccountIDs []int64,
+	removeAccountIDs []int64,
+) error {
+	if allowlist == nil && len(addAccountIDs) == 0 && len(removeAccountIDs) == 0 {
+		return nil
+	}
+	tx, err := r.client.Tx(ctx)
+	if err != nil && !errors.Is(err, dbent.ErrTxStarted) {
+		return err
+	}
+	client := r.client
+	exec := sqlExecutor(r.client)
+	if tx != nil {
+		defer func() { _ = tx.Rollback() }()
+		client = tx.Client()
+		exec = tx.Client()
+	}
+	if err := lockLiveGroups(ctx, exec, []int64{groupID}); err != nil {
+		return err
+	}
+	if allowlist != nil {
+		if err := client.Group.UpdateOneID(groupID).
+			SetModelAllowlist(service.DomainGroupModelAllowlist(*allowlist)).
+			Exec(ctx); err != nil {
+			return err
+		}
+	}
+	if len(addAccountIDs) > 0 {
+		if _, err := r.bindAccountsLocked(ctx, exec, groupID, addAccountIDs); err != nil {
+			return err
+		}
+	}
+	if len(removeAccountIDs) > 0 {
+		if _, err := r.unbindAccountsLocked(ctx, exec, groupID, removeAccountIDs); err != nil {
+			return err
+		}
+	}
+	if tx != nil {
+		return tx.Commit()
+	}
+	return nil
 }
 
 // UpdateSortOrders 批量更新分组排序

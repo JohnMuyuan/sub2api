@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
@@ -18,10 +19,19 @@ import (
 
 const (
 	usageTraceQueueCap       = 512
+	usageTraceMaxQueuedBytes = 64 << 20 // 64 MiB cap across queued collectors/records
 	usageTraceRetentionDays  = 7
 	usageTraceCleanupEvery   = 6 * time.Hour
+	usageTraceStartupPrune   = 30 * time.Second
 	usageTraceAssetSubdir    = "traces"
 )
+
+type usageTraceQueueItem struct {
+	collector *usagetrace.Collector
+	meta      usagetrace.UsageLogMeta
+	rec       *usagetrace.Record
+	estBytes  int64
+}
 
 type UsageTraceRepository interface {
 	Save(ctx context.Context, rec *usagetrace.Record) error
@@ -73,9 +83,10 @@ type UsageTraceService struct {
 	studioSvc  *AdminImageStudioService
 	cfg        *config.Config
 
-	queue     chan *usagetrace.Record
-	stopCh    chan struct{}
-	stopOnce  sync.Once
+	queue       chan usageTraceQueueItem
+	queuedBytes atomic.Int64
+	stopCh      chan struct{}
+	stopOnce    sync.Once
 }
 
 func NewUsageTraceService(
@@ -91,11 +102,11 @@ func NewUsageTraceService(
 		studioRepo: studioRepo,
 		studioSvc:  studioSvc,
 		cfg:        cfg,
-		queue:      make(chan *usagetrace.Record, usageTraceQueueCap),
+		queue:      make(chan usageTraceQueueItem, usageTraceQueueCap),
 		stopCh:     make(chan struct{}),
 	}
 	if traceRepo != nil {
-		usagetrace.SetRecorder(svc.Enqueue)
+		usagetrace.SetAsyncRecorder(svc.EnqueueCollector)
 		go svc.runWorker()
 		go svc.runCleanupLoop()
 	}
@@ -115,31 +126,72 @@ func (s *UsageTraceService) Enqueue(rec *usagetrace.Record) {
 	if s == nil || rec == nil || s.traceRepo == nil {
 		return
 	}
+	s.enqueueItem(usageTraceQueueItem{rec: rec, estBytes: rec.EstimatedBytes()})
+}
+
+func (s *UsageTraceService) EnqueueCollector(collector *usagetrace.Collector, meta usagetrace.UsageLogMeta) {
+	if s == nil || collector == nil || s.traceRepo == nil {
+		return
+	}
+	s.enqueueItem(usageTraceQueueItem{collector: collector, meta: meta, estBytes: collector.EstimatedBytes()})
+}
+
+func (s *UsageTraceService) enqueueItem(item usageTraceQueueItem) {
+	if item.estBytes < 0 {
+		item.estBytes = 0
+	}
+	if s.queuedBytes.Add(item.estBytes) > usageTraceMaxQueuedBytes {
+		s.queuedBytes.Add(-item.estBytes)
+		return
+	}
 	select {
-	case s.queue <- rec:
+	case <-s.stopCh:
+		s.queuedBytes.Add(-item.estBytes)
+	case s.queue <- item:
 	default:
+		s.queuedBytes.Add(-item.estBytes)
 		// Never block gateway billing/request paths when trace queue is saturated.
 	}
+}
+
+func (s *UsageTraceService) processQueueItem(item usageTraceQueueItem) {
+	s.queuedBytes.Add(-item.estBytes)
+	rec := item.rec
+	if rec == nil && item.collector != nil {
+		rec = item.collector.BuildRecord(item.meta)
+	}
+	s.persistRecord(rec)
 }
 
 func (s *UsageTraceService) runWorker() {
 	for {
 		select {
 		case <-s.stopCh:
-			return
-		case rec := <-s.queue:
-			s.persistRecord(rec)
+			for {
+				select {
+				case item := <-s.queue:
+					s.processQueueItem(item)
+				default:
+					return
+				}
+			}
+		case item := <-s.queue:
+			s.processQueueItem(item)
 		}
 	}
 }
 
 func (s *UsageTraceService) runCleanupLoop() {
+	startupTimer := time.NewTimer(usageTraceStartupPrune)
 	ticker := time.NewTicker(usageTraceCleanupEvery)
+	defer startupTimer.Stop()
 	defer ticker.Stop()
 	for {
 		select {
 		case <-s.stopCh:
 			return
+		case <-startupTimer.C:
+			s.pruneExpired()
 		case <-ticker.C:
 			s.pruneExpired()
 		}
@@ -150,29 +202,35 @@ func (s *UsageTraceService) persistRecord(rec *usagetrace.Record) {
 	if rec == nil || s.traceRepo == nil {
 		return
 	}
-	s.saveTransientMedia(rec)
+	writtenPaths := s.saveTransientMedia(rec)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if err := s.traceRepo.Save(ctx, rec); err != nil {
+		for _, fullPath := range writtenPaths {
+			_ = os.Remove(fullPath)
+		}
 		logger.LegacyPrintf("service.usage_trace", "save trace failed: request_id=%s err=%v", rec.RequestID, err)
 	}
 }
 
-func (s *UsageTraceService) saveTransientMedia(rec *usagetrace.Record) {
+func (s *UsageTraceService) saveTransientMedia(rec *usagetrace.Record) []string {
 	if s.studioSvc == nil || len(rec.MediaAssets) == 0 {
-		return
+		return nil
 	}
 	baseDir := s.studioSvc.studioBaseDir()
 	subDir := filepath.Join(usageTraceAssetSubdir, time.Now().UTC().Format("2006-01"))
 	fullDir := filepath.Join(baseDir, subDir)
-	for i := range rec.MediaAssets {
-		asset := &rec.MediaAssets[i]
+	kept := make([]usagetrace.MediaAsset, 0, len(rec.MediaAssets))
+	var writtenPaths []string
+	for _, asset := range rec.MediaAssets {
 		if len(asset.Data) == 0 || asset.LocalKey != "" {
 			asset.Data = nil
+			if asset.LocalKey != "" || asset.RemoteURL != "" {
+				kept = append(kept, asset)
+			}
 			continue
 		}
 		if err := os.MkdirAll(fullDir, 0o755); err != nil {
-			asset.Data = nil
 			continue
 		}
 		mimeType := normalizeStudioImageMime(asset.MimeType, asset.Data)
@@ -183,9 +241,13 @@ func (s *UsageTraceService) saveTransientMedia(rec *usagetrace.Record) {
 			asset.MimeType = mimeType
 			asset.SizeBytes = int64(len(asset.Data))
 			asset.LocalKey = localKey
+			asset.Data = nil
+			kept = append(kept, asset)
+			writtenPaths = append(writtenPaths, fullPath)
 		}
-		asset.Data = nil
 	}
+	rec.MediaAssets = kept
+	return writtenPaths
 }
 
 func (s *UsageTraceService) pruneExpired() {

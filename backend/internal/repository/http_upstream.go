@@ -1758,7 +1758,10 @@ func decompressResponseBody(resp *http.Response) {
 			return
 		}
 
-		zr, err := zstd.NewReader(bufferedBody)
+		zr, err := zstd.NewReader(bufferedBody,
+			zstd.WithDecoderMaxWindow(8<<20),
+			zstd.WithDecoderMaxMemory(16<<20),
+		)
 		if err != nil {
 			slog.Warn("zstd_decompress_failed", "error", err)
 			return

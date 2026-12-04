@@ -843,6 +843,10 @@ func buildGenerationConfig(req *ClaudeRequest) *GeminiGenerationConfig {
 			if strings.Contains(req.Model, "gemini-2.5-flash") && budget > Gemini25FlashThinkingBudgetLimit {
 				budget = Gemini25FlashThinkingBudgetLimit
 			}
+			// 防止后续 MaxOutputTokens 被 clamp 到 maxLimit 后导致 budget >= max_tokens
+			if maxLimit > 1 && budget >= maxLimit {
+				budget = maxLimit - 1
+			}
 
 			// 自动修正：max_tokens 必须大于 budget_tokens（Claude 上游要求）
 			if adjusted, ok := ensureMaxTokensGreaterThanBudget(config.MaxOutputTokens, budget); ok {

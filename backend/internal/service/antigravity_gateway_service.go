@@ -519,7 +519,11 @@ func (s *AntigravityGatewayService) TestConnectionWithPrompt(ctx context.Context
 	}
 	defer func() { _ = result.resp.Body.Close() }()
 
-	respBody, err := io.ReadAll(io.LimitReader(result.resp.Body, s.upstreamErrorBodyReadLimit()))
+	readLimit := int64(16 << 20)
+	if result.resp.StatusCode >= 400 {
+		readLimit = s.upstreamErrorBodyReadLimit()
+	}
+	respBody, err := io.ReadAll(io.LimitReader(result.resp.Body, readLimit))
 	recordPelicanTestSSE(ctx, "gemini", mappedModel, respBody)
 	if err != nil {
 		return nil, fmt.Errorf("读取响应失败: %w", err)

@@ -262,10 +262,36 @@ func (s *AntigravityGatewayService) handleSmartRetry(p antigravityRetryLoopParam
 
 			retryResp, retryErr := p.httpUpstream.Do(retryReq, p.proxyURL, p.account.ID, p.account.Concurrency)
 			s.rateLimitService.observeQualityResponse(retryReq.Context(), p.account, retryResp, retryErr)
-			if retryErr == nil && retryResp != nil && retryResp.StatusCode != http.StatusTooManyRequests && retryResp.StatusCode != http.StatusServiceUnavailable {
+			if retryErr == nil && retryResp != nil && retryResp.StatusCode < 400 {
 				log.Printf("%s status=%d smart_retry_success attempt=%d/%d", p.prefix, retryResp.StatusCode, attempt, maxAttempts)
 				// 重试成功：deferred release 会清除 MODEL_CAPACITY_EXHAUSTED cooldown
 				return &smartRetryResult{action: smartRetryActionBreakWithResp, resp: retryResp}
+			}
+			if retryErr == nil && retryResp != nil && retryResp.StatusCode != http.StatusTooManyRequests && retryResp.StatusCode != http.StatusServiceUnavailable {
+				errBody := s.readUpstreamErrorBody(retryResp)
+				_ = retryResp.Body.Close()
+				if handled, outStatus, policyErr := s.applyErrorPolicy(p, retryResp.StatusCode, retryResp.Header, errBody); handled {
+					if policyErr != nil {
+						return &smartRetryResult{action: smartRetryActionBreakWithResp, err: policyErr}
+					}
+					return &smartRetryResult{
+						action: smartRetryActionBreakWithResp,
+						resp: &http.Response{
+							StatusCode: outStatus,
+							Header:     retryResp.Header.Clone(),
+							Body:       io.NopCloser(bytes.NewReader(errBody)),
+						},
+					}
+				}
+				p.handleError(p.ctx, p.prefix, p.account, retryResp.StatusCode, retryResp.Header, errBody, p.requestedModel, p.groupID, p.sessionHash, p.isStickySession)
+				return &smartRetryResult{
+					action: smartRetryActionBreakWithResp,
+					resp: &http.Response{
+						StatusCode: retryResp.StatusCode,
+						Header:     retryResp.Header.Clone(),
+						Body:       io.NopCloser(bytes.NewReader(errBody)),
+					},
+				}
 			}
 
 			if isModelCapacityExhausted {
@@ -436,7 +462,7 @@ func (s *AntigravityGatewayService) handleSingleAccountRetryInPlace(
 
 		retryResp, retryErr := p.httpUpstream.Do(retryReq, p.proxyURL, p.account.ID, p.account.Concurrency)
 		s.rateLimitService.observeQualityResponse(retryReq.Context(), p.account, retryResp, retryErr)
-		if retryErr == nil && retryResp != nil && retryResp.StatusCode != http.StatusTooManyRequests && retryResp.StatusCode != http.StatusServiceUnavailable {
+		if retryErr == nil && retryResp != nil && retryResp.StatusCode < 400 {
 			logger.LegacyPrintf("service.antigravity_gateway", "%s status=%d single_account_503_retry_success attempt=%d/%d total_waited=%v",
 				p.prefix, retryResp.StatusCode, attempt, antigravitySingleAccountSmartRetryMaxAttempts, totalWaited)
 			// 关闭之前的响应
@@ -444,6 +470,35 @@ func (s *AntigravityGatewayService) handleSingleAccountRetryInPlace(
 				_ = lastRetryResp.Body.Close()
 			}
 			return &smartRetryResult{action: smartRetryActionBreakWithResp, resp: retryResp}
+		}
+		if retryErr == nil && retryResp != nil && retryResp.StatusCode != http.StatusTooManyRequests && retryResp.StatusCode != http.StatusServiceUnavailable {
+			if lastRetryResp != nil {
+				_ = lastRetryResp.Body.Close()
+			}
+			errBody := s.readUpstreamErrorBody(retryResp)
+			_ = retryResp.Body.Close()
+			if handled, outStatus, policyErr := s.applyErrorPolicy(p, retryResp.StatusCode, retryResp.Header, errBody); handled {
+				if policyErr != nil {
+					return &smartRetryResult{action: smartRetryActionBreakWithResp, err: policyErr}
+				}
+				return &smartRetryResult{
+					action: smartRetryActionBreakWithResp,
+					resp: &http.Response{
+						StatusCode: outStatus,
+						Header:     retryResp.Header.Clone(),
+						Body:       io.NopCloser(bytes.NewReader(errBody)),
+					},
+				}
+			}
+			p.handleError(p.ctx, p.prefix, p.account, retryResp.StatusCode, retryResp.Header, errBody, p.requestedModel, p.groupID, p.sessionHash, p.isStickySession)
+			return &smartRetryResult{
+				action: smartRetryActionBreakWithResp,
+				resp: &http.Response{
+					StatusCode: retryResp.StatusCode,
+					Header:     retryResp.Header.Clone(),
+					Body:       io.NopCloser(bytes.NewReader(errBody)),
+				},
+			}
 		}
 
 		// 网络错误时继续重试

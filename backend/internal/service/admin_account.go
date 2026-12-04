@@ -907,6 +907,7 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 		delete(normalizedExtra, OllamaCloudUsageSnapshotExtraKey)
 		delete(normalizedExtra, OpenCodeGoUsageAutoRefreshExtraKey)
 		delete(normalizedExtra, OpenCodeGoUsageSnapshotExtraKey)
+		delete(normalizedExtra, AccountWindowPrimeStateExtraKey)
 		// 目录观察和能力 metadata 只由同步写入。表单里的旧值或注入值不能进入本次更新。
 		delete(normalizedExtra, grokObservedModelsExtraKey)
 		delete(normalizedExtra, UpstreamModelMetadataExtraKey)
@@ -932,21 +933,21 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 			OpenAIAutoResetCreditStateExtraKey,
 			OpenCodeGoUsageAutoRefreshExtraKey,
 			OpenCodeGoUsageSnapshotExtraKey,
+			AccountWindowPrimeStateExtraKey,
 		} {
 			if v, ok := account.Extra[key]; ok {
 				normalizedExtra[key] = v
 			}
 		}
-		// Quality rejection observations belong to sync/runtime, not the edit
-		// form. A form opened before model sync must not restore a stale block
-		// (or erase a newer runtime rejection) when saving the model mapping.
+		// Quality rejection observations and random-threshold draw counters belong to
+		// sync/runtime, not the edit form.
 		for key := range normalizedExtra {
-			if strings.HasPrefix(key, "quality_unsupported_model_") {
+			if strings.HasPrefix(key, "quality_unsupported_model_") || strings.HasPrefix(key, accountSchedulingThresholdFullDrawExtraKeyPrefix) {
 				delete(normalizedExtra, key)
 			}
 		}
 		for key, value := range account.Extra {
-			if strings.HasPrefix(key, "quality_unsupported_model_") {
+			if strings.HasPrefix(key, "quality_unsupported_model_") || strings.HasPrefix(key, accountSchedulingThresholdFullDrawExtraKeyPrefix) {
 				normalizedExtra[key] = value
 			}
 		}
@@ -1304,6 +1305,12 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 	delete(input.Extra, OllamaCloudUsageSnapshotExtraKey)
 	delete(input.Extra, OpenCodeGoUsageAutoRefreshExtraKey)
 	delete(input.Extra, OpenCodeGoUsageSnapshotExtraKey)
+	delete(input.Extra, AccountWindowPrimeStateExtraKey)
+	for key := range input.Extra {
+		if strings.HasPrefix(key, accountSchedulingThresholdFullDrawExtraKeyPrefix) {
+			delete(input.Extra, key)
+		}
+	}
 
 	if len(input.AccountIDs) == 0 && input.Filters != nil {
 		// Sorting and empty UI fields do not define a mutation scope. In particular,

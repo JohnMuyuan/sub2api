@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/lib/pq"
@@ -72,11 +73,22 @@ func (r *adminImageStudioRepository) GetSession(ctx context.Context, id int64) (
 	return scanStudioSessionRow(r.db.QueryRowContext(ctx, query, id))
 }
 
+func escapeStudioILIKE(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "%%"
+	}
+	s = strings.ReplaceAll(s, `\`, `\\`)
+	s = strings.ReplaceAll(s, `%`, `\%`)
+	s = strings.ReplaceAll(s, `_`, `\_`)
+	return "%" + s + "%"
+}
+
 func (r *adminImageStudioRepository) ListSessions(ctx context.Context, search string, limit int) ([]*service.ImageStudioSession, error) {
 	if limit <= 0 || limit > 200 {
 		limit = 100
 	}
-	pattern := "%" + strings.TrimSpace(search) + "%"
+	pattern := escapeStudioILIKE(search)
 	const query = `
 		SELECT
 			s.id, s.user_id, s.title, s.route_mode, s.group_id, s.account_id,
@@ -96,9 +108,14 @@ func (r *adminImageStudioRepository) ListSessions(ctx context.Context, search st
 			FROM admin_image_studio_turns t
 			WHERE t.session_id = s.id
 		) stats ON TRUE
-		WHERE ($1 = '%%' OR s.title ILIKE $1 OR EXISTS (
+		WHERE ($1 = '%%' OR s.title ILIKE $1 ESCAPE '\' OR EXISTS (
 			SELECT 1 FROM admin_image_studio_turns tm
-			WHERE tm.session_id = s.id AND (tm.prompt ILIKE $1 OR tm.model ILIKE $1 OR tm.account_name ILIKE $1 OR tm.group_name ILIKE $1)
+			WHERE tm.session_id = s.id AND (
+				tm.prompt ILIKE $1 ESCAPE '\' OR
+				tm.model ILIKE $1 ESCAPE '\' OR
+				tm.account_name ILIKE $1 ESCAPE '\' OR
+				tm.group_name ILIKE $1 ESCAPE '\'
+			)
 		))
 		ORDER BY s.updated_at DESC, s.id DESC
 		LIMIT $2
@@ -160,21 +177,44 @@ func (r *adminImageStudioRepository) UpdateSession(ctx context.Context, session 
 }
 
 func (r *adminImageStudioRepository) DeleteSession(ctx context.Context, id int64) ([]service.ImageStudioAsset, error) {
-	turns, err := r.ListTurnsBySession(ctx, id)
+	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
 	}
-	res, err := r.db.ExecContext(ctx, `DELETE FROM admin_image_studio_sessions WHERE id = $1`, id)
+	defer func() { _ = tx.Rollback() }()
+
+	rows, err := tx.QueryContext(ctx, `DELETE FROM admin_image_studio_turns WHERE session_id = $1 RETURNING reference_assets, output_assets`, id)
+	if err != nil {
+		return nil, err
+	}
+	var assets []service.ImageStudioAsset
+	for rows.Next() {
+		var refRaw, outRaw []byte
+		if scanErr := rows.Scan(&refRaw, &outRaw); scanErr != nil {
+			_ = rows.Close()
+			return nil, scanErr
+		}
+		var refs, outs []service.ImageStudioAsset
+		_ = json.Unmarshal(refRaw, &refs)
+		_ = json.Unmarshal(outRaw, &outs)
+		assets = append(assets, refs...)
+		assets = append(assets, outs...)
+	}
+	if rowErr := rows.Err(); rowErr != nil {
+		_ = rows.Close()
+		return nil, rowErr
+	}
+	_ = rows.Close()
+
+	res, err := tx.ExecContext(ctx, `DELETE FROM admin_image_studio_sessions WHERE id = $1`, id)
 	if err != nil {
 		return nil, err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		return nil, service.ErrImageStudioSessionNotFound
 	}
-	var assets []service.ImageStudioAsset
-	for _, t := range turns {
-		assets = append(assets, t.ReferenceAssets...)
-		assets = append(assets, t.OutputAssets...)
+	if err := tx.Commit(); err != nil {
+		return nil, err
 	}
 	return assets, nil
 }
@@ -354,6 +394,18 @@ func (r *adminImageStudioRepository) FailRunningTurns(ctx context.Context, reaso
 	return err
 }
 
+func (r *adminImageStudioRepository) FailRunningTurnsBefore(ctx context.Context, reason string, before time.Time) error {
+	const query = `
+		UPDATE admin_image_studio_turns
+		SET status = 'failed',
+			error_message = $1,
+			latency_ms = GREATEST(0, (EXTRACT(EPOCH FROM (NOW() - created_at)) * 1000)::bigint)
+		WHERE status = 'running' AND created_at < $2
+	`
+	_, err := r.db.ExecContext(ctx, query, reason, before)
+	return err
+}
+
 func (r *adminImageStudioRepository) ListTurnsBySession(ctx context.Context, sessionID int64) ([]*service.ImageStudioTurn, error) {
 	const query = `
 		SELECT
@@ -408,14 +460,14 @@ func (r *adminImageStudioRepository) ListGalleryTurns(ctx context.Context, searc
 	if offset < 0 {
 		offset = 0
 	}
-	pattern := "%" + strings.TrimSpace(search) + "%"
+	pattern := escapeStudioILIKE(search)
 	const countSQL = `
 		SELECT COUNT(*)
 		FROM admin_image_studio_turns t
 		JOIN admin_image_studio_sessions s ON s.id = t.session_id
 		WHERE t.status = 'succeeded'
 			AND jsonb_array_length(t.output_assets) > 0
-			AND ($1 = '%%' OR t.prompt ILIKE $1 OR t.model ILIKE $1 OR t.account_name ILIKE $1 OR t.group_name ILIKE $1 OR s.title ILIKE $1)
+			AND ($1 = '%%' OR t.prompt ILIKE $1 ESCAPE '\' OR t.model ILIKE $1 ESCAPE '\' OR t.account_name ILIKE $1 ESCAPE '\' OR t.group_name ILIKE $1 ESCAPE '\' OR s.title ILIKE $1 ESCAPE '\')
 	`
 	var total int64
 	if err := r.db.QueryRowContext(ctx, countSQL, pattern).Scan(&total); err != nil {
@@ -432,7 +484,7 @@ func (r *adminImageStudioRepository) ListGalleryTurns(ctx context.Context, searc
 		JOIN admin_image_studio_sessions s ON s.id = t.session_id
 		WHERE t.status = 'succeeded'
 			AND jsonb_array_length(t.output_assets) > 0
-			AND ($1 = '%%' OR t.prompt ILIKE $1 OR t.model ILIKE $1 OR t.account_name ILIKE $1 OR t.group_name ILIKE $1 OR s.title ILIKE $1)
+			AND ($1 = '%%' OR t.prompt ILIKE $1 ESCAPE '\' OR t.model ILIKE $1 ESCAPE '\' OR t.account_name ILIKE $1 ESCAPE '\' OR t.group_name ILIKE $1 ESCAPE '\' OR s.title ILIKE $1 ESCAPE '\')
 		ORDER BY t.created_at DESC, t.id DESC
 		LIMIT $2 OFFSET $3
 	`

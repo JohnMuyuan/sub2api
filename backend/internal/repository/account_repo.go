@@ -1522,7 +1522,19 @@ func (r *accountRepository) accountListFilteredQuery(platform, accountType, stat
 	q := r.client.Account.Query()
 
 	if platform != "" {
-		q = q.Where(dbaccount.PlatformEQ(platform))
+		if strings.Contains(platform, ",") {
+			var platforms []string
+			for _, part := range strings.Split(platform, ",") {
+				if trimmed := strings.TrimSpace(part); trimmed != "" {
+					platforms = append(platforms, trimmed)
+				}
+			}
+			if len(platforms) > 0 {
+				q = q.Where(dbaccount.PlatformIn(platforms...))
+			}
+		} else {
+			q = q.Where(dbaccount.PlatformEQ(platform))
+		}
 	}
 	if accountType != "" {
 		q = q.Where(dbaccount.TypeEQ(accountType))

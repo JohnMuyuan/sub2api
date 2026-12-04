@@ -56,8 +56,11 @@ func WithImageBillingModel(ctx context.Context, fields ChannelUsageFields) conte
 // deliberately not a token price or a multiplier and survives personal discounts.
 func imageMinimumCharge(group *Group, models ...string) float64 {
 	for _, model := range models {
-		if p := matchGroupModelPricing(group, model); p != nil && p.BillingMode == BillingModeToken && p.ImageMinimumCharge != nil {
-			return *p.ImageMinimumCharge
+		if p := matchGroupModelPricing(group, model); p != nil {
+			if p.BillingMode == BillingModeToken && p.ImageMinimumCharge != nil {
+				return *p.ImageMinimumCharge
+			}
+			return 0
 		}
 	}
 	return 0

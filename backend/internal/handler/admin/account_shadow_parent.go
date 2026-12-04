@@ -53,4 +53,12 @@ func (h *AccountHandler) enrichShadowParents(ctx context.Context, items []Accoun
 		pmap[p.ID] = p
 	}
 	enrichShadowParentInfo(items, pmap)
+	if service.IsAccountViewerScope(ctx) {
+		for i := range items {
+			if a := items[i].Account; a != nil {
+				a.ParentEmail = ""
+				a.ParentChatGPTAccountID = ""
+			}
+		}
+	}
 }

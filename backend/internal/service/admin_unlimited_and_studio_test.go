@@ -528,7 +528,7 @@ func TestAdminImageStudioPresetsDedupAndSafeCleanup(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "女主正视图", renamed.Name)
 
-	refsByKey, err := svc.prepareReferenceImages(context.Background(), nil, ImageStudioGenerateInput{
+	refsByKey, _, err := svc.prepareReferenceImages(context.Background(), nil, ImageStudioGenerateInput{
 		ReferenceAssetKeys: []string{preset1.LocalKey},
 	})
 	require.NoError(t, err)
@@ -536,7 +536,7 @@ func TestAdminImageStudioPresetsDedupAndSafeCleanup(t *testing.T) {
 	require.Equal(t, "女主正视图", refsByKey[0].Asset.Label)
 	require.Equal(t, preset1.LocalKey, refsByKey[0].Asset.LocalKey)
 
-	refsByUpload, err := svc.prepareReferenceImages(context.Background(), nil, ImageStudioGenerateInput{
+	refsByUpload, _, err := svc.prepareReferenceImages(context.Background(), nil, ImageStudioGenerateInput{
 		ReferenceUploads: []ImageStudioUploadInput{{Label: "重复上传", DataURL: dataURL}},
 	})
 	require.NoError(t, err)

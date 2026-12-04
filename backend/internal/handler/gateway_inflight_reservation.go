@@ -92,7 +92,7 @@ func reserveInflightBalanceCtx(
 			return ctx, inflightNoop, funds.Check(ctx)
 		}
 	}
-	if billing == nil || estimator == nil || apiKey == nil || apiKey.User == nil || !billing.InflightReservationEnabled() {
+	if billing == nil || estimator == nil || apiKey == nil || apiKey.User == nil || apiKey.User.IsAdmin() || !billing.InflightReservationEnabled() {
 		return ctx, inflightNoop, nil
 	}
 	if apiKey.Group != nil && apiKey.Group.IsSubscriptionType() && subscription != nil {

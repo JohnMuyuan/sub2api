@@ -1,7 +1,10 @@
 package admin
 
 import (
+	"errors"
 	"fmt"
+	"io"
+	"net/http"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -10,6 +13,11 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
+)
+
+const (
+	imageStudioPresetBodyLimit   = 32 << 20
+	imageStudioGenerateBodyLimit = 64 << 20
 )
 
 type ImageStudioHandler struct {
@@ -53,12 +61,19 @@ type createImageStudioSessionRequest struct {
 
 func (h *ImageStudioHandler) CreateSession(c *gin.Context) {
 	var req createImageStudioSessionRequest
-	_ = c.ShouldBindJSON(&req)
+	if err := c.ShouldBindJSON(&req); err != nil && !errors.Is(err, io.EOF) {
+		response.BadRequest(c, "invalid request body")
+		return
+	}
+	userID, ok := imageStudioActorID(c)
+	if !ok {
+		response.Unauthorized(c, "authentication required")
+		return
+	}
 	multiTurn := true
 	if req.MultiTurn != nil {
 		multiTurn = *req.MultiTurn
 	}
-	userID := imageStudioActorID(c)
 	sess, err := h.svc.CreateSession(c.Request.Context(), userID, &service.ImageStudioSession{
 		Title:       req.Title,
 		RouteMode:   req.RouteMode,
@@ -165,12 +180,13 @@ func (h *ImageStudioHandler) DeleteTurn(c *gin.Context) {
 
 func (h *ImageStudioHandler) ListGallery(c *gin.Context) {
 	page, pageSize := response.ParsePagination(c)
-	items, total, err := h.svc.ListGallery(c.Request.Context(), c.Query("search"), page, pageSize)
+	effectivePageSize := service.ClampImageStudioGalleryPageSize(pageSize)
+	items, total, err := h.svc.ListGallery(c.Request.Context(), c.Query("search"), page, effectivePageSize)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
 	}
-	response.Paginated(c, items, total, page, pageSize)
+	response.Paginated(c, items, total, page, effectivePageSize)
 }
 
 func (h *ImageStudioHandler) ListPresets(c *gin.Context) {
@@ -183,12 +199,18 @@ func (h *ImageStudioHandler) ListPresets(c *gin.Context) {
 }
 
 func (h *ImageStudioHandler) CreatePreset(c *gin.Context) {
+	userID, ok := imageStudioActorID(c)
+	if !ok {
+		response.Unauthorized(c, "authentication required")
+		return
+	}
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, imageStudioPresetBodyLimit)
 	var input service.ImageStudioCreatePresetInput
 	if err := c.ShouldBindJSON(&input); err != nil {
 		response.BadRequest(c, "invalid request body")
 		return
 	}
-	preset, err := h.svc.CreatePreset(c.Request.Context(), imageStudioActorID(c), input)
+	preset, err := h.svc.CreatePreset(c.Request.Context(), userID, input)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
@@ -231,12 +253,18 @@ func (h *ImageStudioHandler) DeletePreset(c *gin.Context) {
 }
 
 func (h *ImageStudioHandler) Generate(c *gin.Context) {
+	userID, ok := imageStudioActorID(c)
+	if !ok {
+		response.Unauthorized(c, "authentication required")
+		return
+	}
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, imageStudioGenerateBodyLimit)
 	var input service.ImageStudioGenerateInput
 	if err := c.ShouldBindJSON(&input); err != nil {
 		response.BadRequest(c, "invalid request body")
 		return
 	}
-	res, err := h.svc.Generate(c.Request.Context(), imageStudioActorID(c), input)
+	res, err := h.svc.Generate(c.Request.Context(), userID, input)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
@@ -265,6 +293,7 @@ func (h *ImageStudioHandler) ServeAsset(c *gin.Context) {
 			}
 		}
 	}
+	c.Header("X-Content-Type-Options", "nosniff")
 	c.Header("Content-Type", mimeType)
 	c.Header("Cache-Control", cacheControl)
 	if c.Query("download") == "1" {
@@ -273,9 +302,9 @@ func (h *ImageStudioHandler) ServeAsset(c *gin.Context) {
 	c.File(fullPath)
 }
 
-func imageStudioActorID(c *gin.Context) int64 {
+func imageStudioActorID(c *gin.Context) (int64, bool) {
 	if subject, ok := middleware.GetAuthSubjectFromContext(c); ok && subject.UserID > 0 {
-		return subject.UserID
+		return subject.UserID, true
 	}
-	return 1
+	return 0, false
 }

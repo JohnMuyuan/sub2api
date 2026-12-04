@@ -1341,6 +1341,9 @@ func (s *BackupService) GetBackupDownloadURL(ctx context.Context, backupID strin
 	if record.Status != "completed" {
 		return download, infraerrors.BadRequest("BACKUP_NOT_COMPLETED", "backup is not completed")
 	}
+	if record.Storage == "local" {
+		return download, infraerrors.BadRequest("BACKUP_LOCAL_STORAGE", "local backups should be downloaded via /local-file")
+	}
 
 	s3Cfg, err := s.loadS3Config(ctx)
 	if err != nil {

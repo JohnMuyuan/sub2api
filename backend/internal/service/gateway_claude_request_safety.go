@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"errors"
 	"log/slog"
@@ -32,10 +33,13 @@ type claudeRequestSafety struct {
 }
 
 type claudeAccountAttempts struct {
-	attempts  int
-	blocked   bool
-	notBefore time.Time
-	profile   *tlsfingerprint.Profile
+	attempts           int
+	blocked            bool
+	hasRejectedAuth401 bool
+	rejectedAuthHash   [32]byte
+	authRotatedRetried bool
+	notBefore          time.Time
+	profile            *tlsfingerprint.Profile
 }
 
 func claudeSafety(c *gin.Context) *claudeRequestSafety {
@@ -122,6 +126,14 @@ func (s *GatewayService) doClaudeRequest(c *gin.Context, account *Account, req *
 	if attempt.blocked {
 		return nil, claudeSafetyError(account.ID, "account_rejected_request", false)
 	}
+	if attempt.hasRejectedAuth401 {
+		auth := getHeaderRaw(req.Header, "Authorization")
+		if auth == "" || sha256.Sum256([]byte(auth)) == attempt.rejectedAuthHash || attempt.authRotatedRetried {
+			return nil, claudeSafetyError(account.ID, "account_rejected_request", false)
+		}
+		// Allow a single retry on the same account when token refresh rotated the credential.
+		attempt.authRotatedRetried = true
+	}
 	if now.Before(attempt.notBefore) {
 		if !attempt.notBefore.Before(state.started.Add(maxRetryElapsed)) {
 			return nil, claudeSafetyError(account.ID, "retry_after_exceeds_budget", false)
@@ -201,8 +213,11 @@ func (s *GatewayService) doClaudeRequest(c *gin.Context, account *Account, req *
 			return resp, err
 		}
 		if resp != nil || !preflightFailed.Load() || connectionSeen.Load() {
+			if resp != nil && resp.Body != nil {
+				_ = resp.Body.Close()
+			}
 			state.terminal = "ambiguous_transport_result"
-			return resp, claudeSafetyError(account.ID, state.terminal, true)
+			return nil, claudeSafetyError(account.ID, state.terminal, true)
 		}
 		return resp, err
 	}
@@ -213,7 +228,14 @@ func (s *GatewayService) doClaudeRequest(c *gin.Context, account *Account, req *
 			state.terminal = "upstream_response_already_accepted"
 		}
 		switch resp.StatusCode {
-		case http.StatusUnauthorized, http.StatusForbidden:
+		case http.StatusUnauthorized:
+			if attempt.hasRejectedAuth401 {
+				attempt.blocked = true
+			} else {
+				attempt.hasRejectedAuth401 = true
+				attempt.rejectedAuthHash = sha256.Sum256([]byte(getHeaderRaw(req.Header, "Authorization")))
+			}
+		case http.StatusForbidden:
 			attempt.blocked = true
 		case http.StatusTooManyRequests, http.StatusServiceUnavailable, 529:
 			attempt.notBefore = claudeRetryAfter(resp.Header.Get("Retry-After"), time.Now())

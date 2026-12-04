@@ -506,6 +506,13 @@ func (h *OpenAIOAuthHandler) QueryQuota(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
+	if usage != nil && service.IsAccountViewerScope(c.Request.Context()) {
+		redacted := *usage
+		redacted.Email = ""
+		redacted.AccountID = ""
+		redacted.UserID = ""
+		usage = &redacted
+	}
 	service.NotifyOpenAIAutoResetCredit(accountID)
 	response.Success(c, usage)
 }

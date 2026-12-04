@@ -93,24 +93,50 @@ func BindAccountRequestTimezone(req *http.Request, proxy string) (*http.Request,
 	}
 	// The existing Anthropic billing fingerprint depends on the first user text.
 	if b.account.Platform == PlatformAnthropic {
-		updated = syncBillingHeaderVersion(updated, req.Header.Get("User-Agent"))
+		updated = syncBillingHeaderVersion(updated, headerValueCI(req.Header, "User-Agent"))
 	}
 	clone.Body = &requestTimezoneBody{Reader: bytes.NewReader(updated), original: req.Body}
 	clone.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(updated)), nil }
 	clone.ContentLength = int64(len(updated))
-	clone.Header.Del("Content-Length")
+	deleteHeaderCI(clone.Header, "Content-Length")
 	return clone, nil
 }
 
+func headerValueCI(h http.Header, name string) string {
+	if h == nil {
+		return ""
+	}
+	if v := h.Get(name); v != "" {
+		return v
+	}
+	for key, values := range h {
+		if strings.EqualFold(key, name) && len(values) > 0 {
+			return values[0]
+		}
+	}
+	return ""
+}
+
+func deleteHeaderCI(h http.Header, name string) {
+	if h == nil {
+		return
+	}
+	for key := range h {
+		if strings.EqualFold(key, name) {
+			delete(h, key)
+		}
+	}
+}
+
 func accountTimezoneRequestSupported(req *http.Request) bool {
-	if req.Method != http.MethodPost || req.Header.Get("Content-Encoding") != "" {
+	if req.Method != http.MethodPost || headerValueCI(req.Header, "Content-Encoding") != "" {
 		return false
 	}
 	// Signed cloud requests cannot be changed after signing.
-	if strings.HasPrefix(req.Header.Get("Authorization"), "AWS4-") || req.Header.Get("X-Amz-Date") != "" || req.Header.Get("Content-MD5") != "" || req.Header.Get("Digest") != "" {
+	if strings.HasPrefix(headerValueCI(req.Header, "Authorization"), "AWS4-") || headerValueCI(req.Header, "X-Amz-Date") != "" || headerValueCI(req.Header, "Content-MD5") != "" || headerValueCI(req.Header, "Digest") != "" {
 		return false
 	}
-	return strings.HasPrefix(strings.ToLower(req.Header.Get("Content-Type")), "application/json")
+	return strings.HasPrefix(strings.ToLower(headerValueCI(req.Header, "Content-Type")), "application/json")
 }
 
 func normalizeAccountRequestTimezoneBody(body []byte, timezone string) []byte {

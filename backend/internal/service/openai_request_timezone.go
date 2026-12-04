@@ -22,7 +22,9 @@ var openAIRequestTimezoneOptions = strings.Fields(openAIRequestTimezoneNames)
 var openAIRequestTimezoneAllowed = func() map[string]struct{} {
 	allowed := make(map[string]struct{}, len(openAIRequestTimezoneOptions))
 	for _, name := range openAIRequestTimezoneOptions {
-		allowed[name] = struct{}{}
+		if _, err := time.LoadLocation(name); err == nil {
+			allowed[name] = struct{}{}
+		}
 	}
 	return allowed
 }()
@@ -49,11 +51,8 @@ func ValidateOpenAIRequestTimezoneExtra(platform string, extra map[string]any) e
 }
 
 func isAllowedOpenAIRequestTimezone(name string) bool {
-	if _, ok := openAIRequestTimezoneAllowed[name]; !ok {
-		return false
-	}
-	_, err := time.LoadLocation(name)
-	return err == nil
+	_, ok := openAIRequestTimezoneAllowed[name]
+	return ok
 }
 
 func (account *Account) OpenAIRequestTimezone() string {

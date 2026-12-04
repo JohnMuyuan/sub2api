@@ -11,6 +11,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -23,8 +24,16 @@ const (
 	maxImageJSONCaptureBytes = 24 << 20  // 24 MB for image-bearing JSON/multipart bodies
 	maxMediaAssetBytes       = 12 << 20  // 12 MB per captured media image
 	maxMediaAssetsPerRole    = 4
+	maxMultipartParts        = 64
 	maxStringFieldRunes      = 12000
 	maxSSETextBytes          = 32 << 10
+	sseLineBufShrinkCap      = 256 << 10
+)
+
+var (
+	rawBearerSecretRE = regexp.MustCompile(`(?i)\b(bearer\s+)[a-z0-9._\-+/=]{8,}`)
+	rawAPIKeyPrefixRE = regexp.MustCompile(`\b(sk-[a-zA-Z0-9_\-]{12,})`)
+	rawJSONSecretRE   = regexp.MustCompile(`(?i)("(?:authorization|proxy-authorization|api[_-]?key|x-api-key|x-goog-api-key|x-auth-token|access_token|refresh_token|id_token|session_token|client_secret|private_key|password|passwd|secret|cookie|set-cookie)"\s*:\s*")([^"]*)(")`)
 )
 
 type contextKey struct{}
@@ -80,29 +89,81 @@ type recorderHolder struct {
 	fn func(*Record)
 }
 
-var globalRecorder atomic.Value
+type asyncRecorderHolder struct {
+	fn func(*Collector, UsageLogMeta)
+}
 
-// SetRecorder installs the process-wide async trace persistence sink.
+var (
+	globalRecorder      atomic.Value
+	globalAsyncRecorder atomic.Value
+)
+
+// SetRecorder installs a synchronous trace sink (used by tests or direct consumers).
 func SetRecorder(fn func(*Record)) {
 	globalRecorder.Store(recorderHolder{fn: fn})
 }
 
-// RecordUsageLog finalizes the context's Collector (if present) and hands the snapshot
-// to the registered recorder without ever blocking the caller.
+// SetAsyncRecorder installs the process-wide async sink that runs BuildRecord off the request goroutine.
+func SetAsyncRecorder(fn func(*Collector, UsageLogMeta)) {
+	globalAsyncRecorder.Store(asyncRecorderHolder{fn: fn})
+}
+
+// RecordUsageLog hands the context's Collector (if present) to the registered recorder
+// without blocking the caller.
 func RecordUsageLog(ctx context.Context, meta UsageLogMeta) {
 	c := FromContext(ctx)
 	if c == nil {
 		return
 	}
-	holder, _ := globalRecorder.Load().(recorderHolder)
-	if holder.fn == nil {
+	if holder, _ := globalRecorder.Load().(recorderHolder); holder.fn != nil {
+		rec := c.BuildRecord(meta)
+		if rec == nil {
+			return
+		}
+		holder.fn(rec)
 		return
 	}
-	rec := c.BuildRecord(meta)
-	if rec == nil {
-		return
+	if asyncHolder, _ := globalAsyncRecorder.Load().(asyncRecorderHolder); asyncHolder.fn != nil {
+		asyncHolder.fn(c, meta)
 	}
-	holder.fn(rec)
+}
+
+// EstimatedBytes returns an upper-bound estimate of raw bytes currently buffered on the collector.
+func (c *Collector) EstimatedBytes() int64 {
+	if c == nil {
+		return 0
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	total := int64(len(c.inboundDecoded))
+	if c.inboundBuf != nil {
+		total += int64(c.inboundBuf.Len())
+	}
+	if c.upstreamReqBuf != nil {
+		total += int64(c.upstreamReqBuf.Len())
+	}
+	if c.upstreamRespBuf != nil {
+		total += int64(c.upstreamRespBuf.Len())
+	}
+	for _, m := range c.presetMedia {
+		total += int64(len(m.Data))
+	}
+	if c.upstreamSSE != nil {
+		total += c.upstreamSSE.EstimatedBytes()
+	}
+	return total
+}
+
+// EstimatedBytes returns an estimate of heap bytes retained by a finalized record.
+func (r *Record) EstimatedBytes() int64 {
+	if r == nil {
+		return 0
+	}
+	total := int64(len(r.InboundPayload) + len(r.UpstreamRequest) + len(r.UpstreamResponse) + len(r.Prompt) + len(r.ResponseText))
+	for _, m := range r.MediaAssets {
+		total += int64(len(m.Data))
+	}
+	return total
 }
 
 // WithCollector attaches a trace Collector to ctx.
@@ -175,6 +236,13 @@ func (c *Collector) ObserveInboundHTTP(req *http.Request) {
 	}
 	c.inboundCT = ct
 	if req.Body != nil && req.Method != http.MethodGet && req.Method != http.MethodHead && !strings.EqualFold(req.Header.Get("Upgrade"), "websocket") {
+		// Preserve zero-copy *httputil.PrereadBody fast path without wrapping req.Body.
+		if preread, ok := req.Body.(interface{ Bytes() []byte }); ok {
+			raw := preread.Bytes()
+			c.mu.Unlock()
+			c.ObserveDecodedInbound(raw, ct)
+			return
+		}
 		buf := newBoundedCaptureBuf(limit)
 		c.inboundBuf = buf
 		req.Body = &teeReadCloser{rc: req.Body, buf: buf}
@@ -507,16 +575,23 @@ func captureLimitForResponse(inboundPath, upstreamURL, contentType string) int {
 
 // SanitizeURL redacts sensitive query parameters such as Gemini ?key=...
 func SanitizeURL(raw string) string {
-	u, err := url.Parse(strings.TrimSpace(raw))
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	u, err := url.Parse(trimmed)
 	if err != nil {
-		return strings.TrimSpace(raw)
+		if qIdx := strings.IndexByte(trimmed, '?'); qIdx >= 0 {
+			return trimmed[:qIdx] + "?[redacted]"
+		}
+		return "[invalid-url-redacted]"
 	}
 	u.User = nil
 	q := u.Query()
 	changed := false
 	for k := range q {
 		lk := strings.ToLower(k)
-		if lk == "key" || lk == "api_key" || lk == "apikey" || lk == "token" || lk == "access_token" || lk == "auth" || lk == "sig" || lk == "signature" {
+		if lk == "key" || lk == "auth" || lk == "sig" || lk == "signature" || isSecretKey(lk) {
 			q.Set(k, "[redacted]")
 			changed = true
 		}
@@ -576,15 +651,24 @@ func (b *boundedCaptureBuf) Write(p []byte) {
 	_, _ = b.buf.Write(p)
 }
 
+func (b *boundedCaptureBuf) Len() int {
+	if b == nil {
+		return 0
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Len()
+}
+
 func (b *boundedCaptureBuf) snapshotAndReset() ([]byte, bool) {
 	if b == nil {
 		return nil, false
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	out := append([]byte(nil), b.buf.Bytes()...)
+	out := b.buf.Bytes()
 	trunc := b.truncated
-	b.buf.Reset()
+	b.buf = bytes.Buffer{}
 	return out, trunc
 }
 
@@ -624,19 +708,59 @@ func (t *sseTeeReadCloser) Close() error {
 }
 
 type sseAccumulator struct {
-	mu         sync.Mutex
-	lineBuf    bytes.Buffer
-	eventCount int
-	textBuf    strings.Builder
-	model      string
-	usage      any
-	finalEvent any
-	errorEvent any
-	media      []MediaAsset
+	mu            sync.Mutex
+	lineBuf       bytes.Buffer
+	oversizedLine bool
+	eventCount    int
+	textBuf       strings.Builder
+	model         string
+	usage         any
+	finalEvent    any
+	errorEvent    any
+	media         []MediaAsset
 }
 
 func newSSEAccumulator() *sseAccumulator {
 	return &sseAccumulator{}
+}
+
+func (a *sseAccumulator) EstimatedBytes() int64 {
+	if a == nil {
+		return 0
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	total := int64(a.lineBuf.Len() + a.textBuf.Len())
+	for _, m := range a.media {
+		total += int64(len(m.Data))
+	}
+	return total
+}
+
+func (a *sseAccumulator) appendLineFragmentLocked(fragment []byte) {
+	if a.oversizedLine || len(fragment) == 0 {
+		return
+	}
+	rem := maxImageJSONCaptureBytes - a.lineBuf.Len()
+	if rem <= 0 {
+		a.oversizedLine = true
+		return
+	}
+	if len(fragment) > rem {
+		_, _ = a.lineBuf.Write(fragment[:rem])
+		a.oversizedLine = true
+		return
+	}
+	_, _ = a.lineBuf.Write(fragment)
+}
+
+func (a *sseAccumulator) resetLineBufLocked() {
+	if a.lineBuf.Cap() > sseLineBufShrinkCap {
+		a.lineBuf = bytes.Buffer{}
+	} else {
+		a.lineBuf.Reset()
+	}
+	a.oversizedLine = false
 }
 
 func (a *sseAccumulator) Write(p []byte) {
@@ -645,17 +769,16 @@ func (a *sseAccumulator) Write(p []byte) {
 	for len(p) > 0 {
 		idx := bytes.IndexByte(p, '\n')
 		if idx < 0 {
-			if a.lineBuf.Len() < maxImageJSONCaptureBytes {
-				_, _ = a.lineBuf.Write(p)
-			}
+			a.appendLineFragmentLocked(p)
 			return
 		}
-		if a.lineBuf.Len() < maxImageJSONCaptureBytes {
-			_, _ = a.lineBuf.Write(p[:idx])
-		}
+		a.appendLineFragmentLocked(p[:idx])
+		oversized := a.oversizedLine
 		line := strings.TrimSpace(a.lineBuf.String())
-		a.lineBuf.Reset()
-		a.consumeLineLocked(line)
+		a.resetLineBufLocked()
+		if !oversized {
+			a.consumeLineLocked(line)
+		}
 		p = p[idx+1:]
 	}
 }
@@ -664,9 +787,12 @@ func (a *sseAccumulator) Flush() {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.lineBuf.Len() > 0 {
+		oversized := a.oversizedLine
 		line := strings.TrimSpace(a.lineBuf.String())
-		a.lineBuf.Reset()
-		a.consumeLineLocked(line)
+		a.resetLineBufLocked()
+		if !oversized {
+			a.consumeLineLocked(line)
+		}
 	}
 }
 
@@ -728,7 +854,11 @@ func (a *sseAccumulator) consumeLineLocked(line string) {
 		}
 	case "response.completed", "response.done", "response.failed", "response.incomplete", "message_stop", "error":
 		var extracted []MediaAsset
-		sanitized := sanitizeValue(obj, &extracted, "output", 0)
+		var target *[]MediaAsset
+		if len(a.media) == 0 {
+			target = &extracted
+		}
+		sanitized := sanitizeValue(obj, target, "output", 0)
 		a.appendMediaLocked(extracted)
 		if eventType == "error" || eventType == "response.failed" {
 			a.errorEvent = sanitized
@@ -763,6 +893,7 @@ func (a *sseAccumulator) consumeLineLocked(line string) {
 
 	// Gemini SSE chunk
 	if candidates, ok := obj["candidates"].([]any); ok {
+		hasInlineMedia := false
 		for _, cand := range candidates {
 			cm, ok := cand.(map[string]any)
 			if !ok {
@@ -778,12 +909,19 @@ func (a *sseAccumulator) consumeLineLocked(line string) {
 				if txt, _ := pm["text"].(string); txt != "" {
 					a.appendTextLocked(txt)
 				}
+				if pm["inlineData"] != nil || pm["inline_data"] != nil {
+					hasInlineMedia = true
+				}
 			}
 		}
-		var extracted []MediaAsset
-		sanitized := sanitizeValue(obj, &extracted, "output", 0)
-		a.appendMediaLocked(extracted)
-		a.finalEvent = sanitized
+		if hasInlineMedia {
+			var extracted []MediaAsset
+			sanitized := sanitizeValue(obj, &extracted, "output", 0)
+			a.appendMediaLocked(extracted)
+			a.finalEvent = sanitized
+		} else if a.finalEvent == nil || obj["usageMetadata"] != nil || obj["usage"] != nil {
+			a.finalEvent = sanitizeValue(obj, nil, "", 0)
+		}
 		return
 	}
 
@@ -914,7 +1052,7 @@ func parseAndSanitizeBody(contentType string, raw []byte, truncated bool, mediaR
 		}, collected
 	}
 	out := map[string]any{
-		"_raw_text": truncateRunes(text, maxStringFieldRunes),
+		"_raw_text": redactRawSecrets(truncateRunes(text, maxStringFieldRunes)),
 	}
 	if truncated {
 		out["_truncated"] = true
@@ -922,14 +1060,31 @@ func parseAndSanitizeBody(contentType string, raw []byte, truncated bool, mediaR
 	return out, collected
 }
 
+func redactRawSecrets(text string) string {
+	if text == "" {
+		return ""
+	}
+	text = rawBearerSecretRE.ReplaceAllString(text, "${1}[redacted]")
+	text = rawAPIKeyPrefixRE.ReplaceAllString(text, "sk-[redacted]")
+	text = rawJSONSecretRE.ReplaceAllString(text, "${1}[redacted]${3}")
+	return text
+}
+
 func parseMultipartBody(raw []byte, boundary, mediaRole string, captureMedia bool) (map[string]any, []MediaAsset) {
 	mr := multipart.NewReader(bytes.NewReader(raw), boundary)
 	fields := make(map[string]any)
 	var filesMeta []map[string]any
 	var media []MediaAsset
+	partCount := 0
 	for {
 		part, err := mr.NextPart()
 		if err != nil {
+			break
+		}
+		partCount++
+		if partCount > maxMultipartParts {
+			_ = part.Close()
+			fields["_parts_truncated"] = true
 			break
 		}
 		name := part.FormName()
@@ -965,6 +1120,9 @@ func parseMultipartBody(raw []byte, boundary, mediaRole string, captureMedia boo
 			continue
 		}
 		val := truncateRunes(string(data), maxStringFieldRunes)
+		if isSecretKey(strings.ToLower(strings.TrimSpace(name))) {
+			val = "[redacted]"
+		}
 		if existing, exists := fields[name]; exists {
 			if slice, ok := existing.([]string); ok {
 				fields[name] = append(slice, val)
@@ -982,8 +1140,11 @@ func parseMultipartBody(raw []byte, boundary, mediaRole string, captureMedia boo
 }
 
 func sanitizeValue(v any, media *[]MediaAsset, mediaRole string, depth int) any {
-	if depth > 16 || v == nil {
-		return v
+	if v == nil {
+		return nil
+	}
+	if depth > 16 {
+		return "[max depth omitted]"
 	}
 	switch x := v.(type) {
 	case map[string]any:
@@ -1034,10 +1195,14 @@ func sanitizeValue(v any, media *[]MediaAsset, mediaRole string, depth int) any 
 
 func isSecretKey(lk string) bool {
 	switch lk {
-	case "authorization", "api_key", "apikey", "access_token", "refresh_token", "password", "secret", "cookie", "set-cookie", "x-api-key":
+	case "authorization", "proxy-authorization",
+		"api_key", "apikey", "x-api-key", "x-goog-api-key", "x-auth-token",
+		"token", "access_token", "refresh_token", "id_token", "session_token",
+		"password", "passwd", "secret", "client_secret", "private_key",
+		"cookie", "set-cookie":
 		return true
 	default:
-		return false
+		return strings.HasSuffix(lk, "_secret") || strings.HasSuffix(lk, "_password") || strings.HasSuffix(lk, "_token")
 	}
 }
 

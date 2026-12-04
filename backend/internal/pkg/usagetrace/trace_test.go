@@ -189,3 +189,32 @@ func TestCollectorDecodedInboundAndReplayableGetBodyForGrokResponses(t *testing.
 	require.Contains(t, string(rec.UpstreamRequest), `"Explain quantum tunneling briefly"`)
 	require.Contains(t, string(rec.UpstreamResponse), `"input_tokens":12`)
 }
+
+func TestSanitizeDepthLimitRawTextAndURLSafety(t *testing.T) {
+	// Deeply nested JSON (>16 levels) must be truncated with a placeholder instead of leaking secrets.
+	nested := map[string]any{"api_key": "sk-super-secret-deep-value"}
+	for i := 0; i < 20; i++ {
+		nested = map[string]any{"wrap": nested}
+	}
+	rawNested, err := json.Marshal(nested)
+	require.NoError(t, err)
+	sanitized, _ := parseAndSanitizeBody("application/json", rawNested, false, "inbound", false)
+	outBytes, err := json.Marshal(sanitized)
+	require.NoError(t, err)
+	require.NotContains(t, string(outBytes), "sk-super-secret-deep-value")
+	require.Contains(t, string(outBytes), "[max depth omitted]")
+
+	// Non-JSON raw text must still redact bearer tokens and API keys.
+	rawSecretText := []byte("Authorization: Bearer top-secret-bearer-token-999 and key sk-ant-api03-1234567890abcdef123456")
+	sanitizedRaw, _ := parseAndSanitizeBody("text/plain", rawSecretText, false, "inbound", false)
+	rawOut, err := json.Marshal(sanitizedRaw)
+	require.NoError(t, err)
+	require.NotContains(t, string(rawOut), "top-secret-bearer-token-999")
+	require.NotContains(t, string(rawOut), "sk-ant-api03-1234567890abcdef123456")
+
+	// SanitizeURL strips userinfo, secret query params, and malformed URL query strings.
+	require.NotContains(t, SanitizeURL("https://user:pass@example.com/v1?api_key=secret123&ok=1"), "pass")
+	require.NotContains(t, SanitizeURL("https://user:pass@example.com/v1?api_key=secret123&ok=1"), "secret123")
+	require.Equal(t, "http://[::1]:badport?[redacted]", SanitizeURL("http://[::1]:badport?key=leak-me"))
+	require.Equal(t, "[invalid-url-redacted]", SanitizeURL("http://[::1]:badport"))
+}

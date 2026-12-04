@@ -30,7 +30,7 @@ var AccountSchedulingThresholdPlatformWindows = map[string][]string{
 	PlatformOpenAI:      {"5h", "7d"},
 	PlatformAnthropic:   {"5h", "7d", "7d_oi"},
 	PlatformGrok:        {"quota"},
-	PlatformKimi:        {"5h", "weekly"},
+	PlatformKimi:        {"5h", "weekly", "monthly"},
 	PlatformZhipu:       {"5h", "weekly"},
 	PlatformMiniMax:     {"5h", "weekly"},
 	PlatformOpenCodeGo:  {"5h", "weekly", "monthly"},

@@ -31,8 +31,23 @@ func newAccountTimezoneLookup(cache service.SchedulerCache, accounts service.Acc
 	return &accountTimezoneLookup{cache, accounts, service.NewAccountRequestTimezoneResolver(prober)}
 }
 
+func headerValueCI(h http.Header, name string) string {
+	if h == nil {
+		return ""
+	}
+	if v := h.Get(name); v != "" {
+		return v
+	}
+	for key, values := range h {
+		if strings.EqualFold(key, name) && len(values) > 0 {
+			return values[0]
+		}
+	}
+	return ""
+}
+
 func (s *httpUpstreamService) bindAccountTimezone(req *http.Request, accountID int64) *http.Request {
-	if s.accountTimezones == nil || req == nil || accountID <= 0 || req.Method != http.MethodPost || !strings.HasPrefix(strings.ToLower(req.Header.Get("Content-Type")), "application/json") {
+	if s.accountTimezones == nil || req == nil || accountID <= 0 || req.Method != http.MethodPost || !strings.HasPrefix(strings.ToLower(headerValueCI(req.Header, "Content-Type")), "application/json") {
 		return req
 	}
 	lookup := s.accountTimezones

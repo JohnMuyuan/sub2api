@@ -134,3 +134,23 @@ func TestAccountRequestTimezoneResolverCache(t *testing.T) {
 	require.Equal(t, 2, prober.calls)
 	require.Empty(t, resolve(context.Background(), "failed"))
 }
+
+func TestAccountRequestTimezoneLowercaseWireHeaders(t *testing.T) {
+	const body = `{"system":[{"type":"text","text":"<environment_context><timezone>Asia/Shanghai</timezone></environment_context>"}]}`
+	req, err := http.NewRequest(http.MethodPost, "https://api.anthropic.com/v1/messages", strings.NewReader(body))
+	require.NoError(t, err)
+	// Simulate Anthropic wire-cased lowercase headers set directly in the header map.
+	req.Header["content-type"] = []string{"application/json"}
+	req.Header["content-length"] = []string{"120"}
+	req.Header["x-timezone"] = []string{"Asia/Shanghai"}
+
+	account := &Account{Platform: PlatformAnthropic, Extra: map[string]any{"request_timezone": "America/New_York"}}
+	bound := WithAccountRequestTimezone(req, account, nil)
+	out, err := BindAccountRequestTimezone(bound, "")
+	require.NoError(t, err)
+	data, err := io.ReadAll(out.Body)
+	require.NoError(t, err)
+	require.Contains(t, string(data), "America/New_York")
+	require.NotContains(t, string(data), "Asia/Shanghai")
+	require.Equal(t, int64(len(data)), out.ContentLength)
+}

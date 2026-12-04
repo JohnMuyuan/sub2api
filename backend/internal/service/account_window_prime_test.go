@@ -195,10 +195,11 @@ func TestAccountWindowPrime_IdleWindows(t *testing.T) {
 	require.Empty(t, accountWindowPrimeIdleWindows(&noSnapshot, now))
 
 	sessionEnd := now.Add(-2 * time.Hour)
+	reset7d := now.Add(-time.Hour)
 	anthropic := Account{Platform: PlatformAnthropic, Type: AccountTypeOAuth, SessionWindowEnd: &sessionEnd,
-		Extra: map[string]any{"passive_usage_7d_reset": float64(now.Add(-time.Hour).Unix())}}
+		Extra: map[string]any{"passive_usage_7d_reset": float64(reset7d.Unix())}}
 	trigger, windows := accountWindowPrimeTrigger(accountWindowPrimeIdleWindows(&anthropic, now))
-	require.Equal(t, sessionEnd, trigger)
+	require.Equal(t, reset7d, trigger)
 	require.ElementsMatch(t, []string{"5h", "7d"}, windows)
 }
 

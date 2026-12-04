@@ -2,6 +2,7 @@ package service
 
 import (
 	"archive/zip"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -31,6 +32,10 @@ type localZIPManifest struct {
 // Validate and fully materialize SQL before invoking psql: a corrupt ZIP must
 // never be discovered only after PostgreSQL has committed a partial input.
 func validateLocalZIP(ctx context.Context, source io.ReaderAt, size int64) (sql *os.File, portable bool, err error) {
+	return validateLocalZIPWithMode(ctx, source, size, true)
+}
+
+func validateLocalZIPWithMode(ctx context.Context, source io.ReaderAt, size int64, materialize bool) (sql *os.File, portable bool, err error) {
 	archive, err := zip.NewReader(source, size)
 	if err != nil {
 		return nil, false, err
@@ -88,19 +93,28 @@ func validateLocalZIP(ctx context.Context, source io.ReaderAt, size int64) (sql 
 		return nil, false, err
 	}
 	defer func() { _ = reader.Close() }()
-	sql, err = os.CreateTemp("", "sub2api-restore-*.sql")
-	if err != nil {
-		return nil, false, err
-	}
-	defer func() {
+
+	var sink io.Writer = io.Discard
+	if materialize {
+		sql, err = os.CreateTemp("", "sub2api-restore-*.sql")
 		if err != nil {
-			_ = sql.Close()
-			_ = os.Remove(sql.Name())
+			return nil, false, err
 		}
-	}()
+		defer func() {
+			if err != nil {
+				_ = sql.Close()
+				_ = os.Remove(sql.Name())
+			}
+		}()
+		sink = sql
+	}
 	digest := sha256.New()
-	written, err := io.Copy(io.MultiWriter(sql, digest), io.LimitReader(&backupContextReader{ctx: ctx, reader: reader}, maxBackupSQLBytes+1))
+	sqlGuard := newBackupSQLSafetyGuard()
+	written, err := io.Copy(io.MultiWriter(sink, digest, sqlGuard), io.LimitReader(&backupContextReader{ctx: ctx, reader: reader}, maxBackupSQLBytes+1))
 	if err != nil {
+		return sql, false, err
+	}
+	if err = sqlGuard.Flush(); err != nil {
 		return sql, false, err
 	}
 	if written > maxBackupSQLBytes {
@@ -109,10 +123,206 @@ func validateLocalZIP(ctx context.Context, source io.ReaderAt, size int64) (sql 
 	if meta.SQLSHA256 != "" && !strings.EqualFold(meta.SQLSHA256, hex.EncodeToString(digest.Sum(nil))) {
 		return sql, false, errors.New("database.sql checksum mismatch")
 	}
-	if _, err = sql.Seek(0, io.SeekStart); err != nil {
-		return sql, false, err
+	if sql != nil {
+		if _, err = sql.Seek(0, io.SeekStart); err != nil {
+			return sql, false, err
+		}
 	}
 	return sql, meta.KeysInDatabase, nil
+}
+
+// backupSQLSafetyGuard scans SQL lines outside COPY ... FROM stdin; data blocks
+// and rejects psql backslash meta-commands (e.g. \!, \g |, \copy, \i, \o) to
+// prevent OS command execution when feeding database.sql to psql.
+type backupSQLSafetyGuard struct {
+	lineBuf       bytes.Buffer
+	inCopyData    bool
+	inSingleQuote bool
+	inDoubleQuote bool
+	blockComment  int
+	dollarTag     string
+	prevByte      byte
+}
+
+func newBackupSQLSafetyGuard() *backupSQLSafetyGuard {
+	return &backupSQLSafetyGuard{}
+}
+
+func (g *backupSQLSafetyGuard) Write(p []byte) (int, error) {
+	total := len(p)
+	for len(p) > 0 {
+		idx := bytes.IndexByte(p, '\n')
+		if idx < 0 {
+			g.lineBuf.Write(p)
+			return total, nil
+		}
+		g.lineBuf.Write(p[:idx])
+		line := g.lineBuf.String()
+		g.lineBuf.Reset()
+		if err := g.checkLine(line); err != nil {
+			return 0, err
+		}
+		p = p[idx+1:]
+	}
+	return total, nil
+}
+
+func (g *backupSQLSafetyGuard) Flush() error {
+	if g.lineBuf.Len() == 0 {
+		return nil
+	}
+	line := g.lineBuf.String()
+	g.lineBuf.Reset()
+	return g.checkLine(line)
+}
+
+func isAllowedPgDumpRestrictLine(trimmed string) bool {
+	if !strings.HasPrefix(trimmed, `\restrict `) && !strings.HasPrefix(trimmed, `\unrestrict `) {
+		return false
+	}
+	fields := strings.Fields(trimmed)
+	if len(fields) != 2 {
+		return false
+	}
+	token := fields[1]
+	if len(token) == 0 || len(token) > 128 {
+		return false
+	}
+	for i := 0; i < len(token); i++ {
+		c := token[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+func (g *backupSQLSafetyGuard) checkLine(raw string) error {
+	line := strings.TrimSuffix(raw, "\r")
+	if g.inCopyData {
+		if line == `\.` {
+			g.inCopyData = false
+		}
+		return nil
+	}
+	trimmed := strings.TrimSpace(line)
+	if !g.inSingleQuote && !g.inDoubleQuote && g.blockComment == 0 && g.dollarTag == "" {
+		if strings.HasPrefix(trimmed, `\`) {
+			if isAllowedPgDumpRestrictLine(trimmed) {
+				return nil
+			}
+			return errors.New("database.sql contains disallowed psql meta-command")
+		}
+	}
+
+	// Scan SQL lexical state on this line to detect inline psql meta-commands
+	// (e.g. `SELECT 1 \g | id` or `SELECT 1; \! id`) outside quotes/comments.
+	inLineComment := false
+	for i := 0; i < len(line); i++ {
+		ch := line[i]
+		if inLineComment {
+			break
+		}
+		if g.blockComment > 0 {
+			if ch == '/' && i+1 < len(line) && line[i+1] == '*' {
+				g.blockComment++
+				i++
+			} else if ch == '*' && i+1 < len(line) && line[i+1] == '/' {
+				g.blockComment--
+				i++
+			}
+			continue
+		}
+		if g.dollarTag != "" {
+			if ch == '$' && strings.HasPrefix(line[i:], g.dollarTag) {
+				i += len(g.dollarTag) - 1
+				g.dollarTag = ""
+			}
+			continue
+		}
+		if g.inSingleQuote {
+			if ch == '\\' && i+1 < len(line) {
+				// Skip escaped character inside E'...' strings.
+				i++
+				continue
+			}
+			if ch == '\'' {
+				if i+1 < len(line) && line[i+1] == '\'' {
+					i++
+					continue
+				}
+				g.inSingleQuote = false
+			}
+			continue
+		}
+		if g.inDoubleQuote {
+			if ch == '"' {
+				if i+1 < len(line) && line[i+1] == '"' {
+					i++
+					continue
+				}
+				g.inDoubleQuote = false
+			}
+			continue
+		}
+
+		// Top-level SQL context
+		if ch == '-' && i+1 < len(line) && line[i+1] == '-' {
+			inLineComment = true
+			break
+		}
+		if ch == '/' && i+1 < len(line) && line[i+1] == '*' {
+			g.blockComment++
+			i++
+			continue
+		}
+		if ch == '\'' {
+			g.inSingleQuote = true
+			continue
+		}
+		if ch == '"' {
+			g.inDoubleQuote = true
+			continue
+		}
+		if ch == '$' {
+			if tag, ok := parseSQLDollarTag(line[i:]); ok {
+				g.dollarTag = tag
+				i += len(tag) - 1
+				continue
+			}
+		}
+		if ch == '\\' {
+			return errors.New("database.sql contains disallowed psql meta-command")
+		}
+	}
+
+	if !g.inSingleQuote && !g.inDoubleQuote && g.blockComment == 0 && g.dollarTag == "" {
+		upper := strings.ToUpper(trimmed)
+		if strings.HasPrefix(upper, "COPY ") && strings.HasSuffix(upper, " FROM STDIN;") {
+			g.inCopyData = true
+		}
+	}
+	return nil
+}
+
+func parseSQLDollarTag(s string) (string, bool) {
+	if len(s) < 2 || s[0] != '$' {
+		return "", false
+	}
+	for i := 1; i < len(s); i++ {
+		c := s[i]
+		if c == '$' {
+			return s[:i+1], true
+		}
+		if i == 1 {
+			if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_') {
+				return "", false
+			}
+		} else if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_') {
+			return "", false
+		}
+	}
+	return "", false
 }
 
 type backupContextReader struct {
@@ -166,12 +376,10 @@ func (s *BackupService) ImportLocalZIP(ctx context.Context, upload io.Reader) (_
 	if size > MaxBackupUploadBytes {
 		return nil, infraerrors.BadRequest("BACKUP_UPLOAD_TOO_LARGE", "backup upload exceeds 256 MiB")
 	}
-	sql, portable, err := validateLocalZIP(ctx, file, size)
+	_, portable, err := validateLocalZIPWithMode(ctx, file, size, false)
 	if err != nil {
 		return nil, infraerrors.BadRequest("INVALID_BACKUP_ZIP", "invalid backup ZIP: "+err.Error())
 	}
-	_ = sql.Close()
-	_ = os.Remove(sql.Name()) // #nosec G703 -- This filename comes only from os.CreateTemp, never from a ZIP entry.
 	if err := file.Sync(); err != nil {
 		return nil, err
 	}

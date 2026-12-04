@@ -123,7 +123,6 @@ func applyDurableUsageBilling(ctx context.Context, repo DurableUsageBillingRepos
 			err = repo.StageUsageBilling(ctx, cmd, usage)
 		}
 		if err == nil {
-			recordUsageTraceFromLog(ctx, usage)
 			recovered, err = repo.ApplyStagedUsageBilling(ctx, key)
 		}
 	}

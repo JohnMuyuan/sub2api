@@ -316,13 +316,14 @@ func accountWindowPrimeIdleWindows(account *Account, now time.Time) []accountWin
 	return idle
 }
 
-// accountWindowPrimeTrigger is the earliest idle reset; one request starts all
+// accountWindowPrimeTrigger picks the latest idle reset so an exhausted older
+// window reset never masks a newly reset idle window; one request primes all
 // idle windows at once.
 func accountWindowPrimeTrigger(idle []accountWindowPrimeIdleWindow) (time.Time, []string) {
 	var trigger time.Time
 	windows := make([]string, 0, len(idle))
 	for _, item := range idle {
-		if trigger.IsZero() || item.ResetAt.Before(trigger) {
+		if trigger.IsZero() || item.ResetAt.After(trigger) {
 			trigger = item.ResetAt
 		}
 		windows = append(windows, item.Window)

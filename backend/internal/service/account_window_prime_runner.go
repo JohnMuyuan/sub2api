@@ -33,17 +33,22 @@ type accountWindowPrimeRunner struct {
 	send           func(ctx context.Context, account *Account, model, prompt string) (http.Header, error)
 
 	running  atomic.Bool
+	ctx      context.Context
+	cancel   context.CancelFunc
 	stopCh   chan struct{}
 	stopOnce sync.Once
 	wg       sync.WaitGroup
 }
 
 func newAccountWindowPrimeRunner(accountTestSvc *AccountTestService, rateLimitSvc *RateLimitService, lock LeaderLockCache) *accountWindowPrimeRunner {
+	ctx, cancel := context.WithCancel(context.Background())
 	r := &accountWindowPrimeRunner{
 		accountTestSvc: accountTestSvc,
 		rateLimitSvc:   rateLimitSvc,
 		lock:           lock,
 		now:            time.Now,
+		ctx:            ctx,
+		cancel:         cancel,
 		stopCh:         make(chan struct{}),
 	}
 	r.send = r.sendPrimeRequest
@@ -74,7 +79,12 @@ func (r *accountWindowPrimeRunner) stop() {
 	if r == nil {
 		return
 	}
-	r.stopOnce.Do(func() { close(r.stopCh) })
+	r.stopOnce.Do(func() {
+		if r.cancel != nil {
+			r.cancel()
+		}
+		close(r.stopCh)
+	})
 	r.wg.Wait()
 }
 
@@ -84,7 +94,11 @@ func (r *accountWindowPrimeRunner) tick() {
 		return
 	}
 	defer r.running.Store(false)
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	parent := r.ctx
+	if parent == nil {
+		parent = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(parent, 10*time.Minute)
 	defer cancel()
 	r.runOnce(ctx)
 }
@@ -115,8 +129,13 @@ func (r *accountWindowPrimeRunner) runOnce(ctx context.Context) {
 
 	slots := make(chan struct{}, accountWindowPrimeWorkers)
 	var wg sync.WaitGroup
+dispatchLoop:
 	for _, account := range due {
-		slots <- struct{}{}
+		select {
+		case <-ctx.Done():
+			break dispatchLoop
+		case slots <- struct{}{}:
+		}
 		wg.Add(1)
 		go func(account *Account) {
 			defer func() { <-slots; wg.Done() }()
@@ -140,13 +159,13 @@ func (r *accountWindowPrimeRunner) isDue(account *Account, settings AccountWindo
 func (r *accountWindowPrimeRunner) prime(ctx context.Context, account *Account, settings AccountWindowPrimeSettings, now time.Time) {
 	plan, _ := resolveAccountWindowPrimePlan(account, settings)
 	trigger, windows := accountWindowPrimeTrigger(accountWindowPrimeIdleWindows(account, now))
-	if !r.acquire(ctx, account.ID, trigger) {
-		return
-	}
 	state := readAccountWindowPrimeState(account)
 	attempts := 1
 	if state.TriggerResetUnix == trigger.Unix() {
 		attempts = state.Attempts + 1
+	}
+	if !r.acquire(ctx, account.ID, trigger, attempts) {
+		return
 	}
 
 	reqCtx, cancel := context.WithTimeout(ctx, accountWindowPrimeRequestTimeout)
@@ -177,13 +196,14 @@ func (r *accountWindowPrimeRunner) prime(ctx context.Context, account *Account, 
 	}
 }
 
-// acquire lets one instance prime a given reset; without a lock it is a no-op.
-// The lock is never released: its TTL covers the whole attempt.
-func (r *accountWindowPrimeRunner) acquire(ctx context.Context, accountID int64, trigger time.Time) bool {
+// acquire lets one instance prime a given reset attempt; without a lock it is a no-op.
+// Keying by attempt count lets retries proceed after accountWindowPrimeRetryInterval
+// while preventing duplicate sends for the same attempt across replicas.
+func (r *accountWindowPrimeRunner) acquire(ctx context.Context, accountID int64, trigger time.Time, attempt int) bool {
 	if r.lock == nil {
 		return true
 	}
-	key := fmt.Sprintf("window_prime:%d:%d", accountID, trigger.Unix())
+	key := fmt.Sprintf("window_prime:%d:%d:%d", accountID, trigger.Unix(), attempt)
 	ok, err := r.lock.TryAcquireLeaderLock(ctx, key, "window-prime", accountWindowPrimeLockTTL)
 	if err != nil {
 		slog.Warn("account_window_prime_lock_failed", "account_id", accountID, "error", err)

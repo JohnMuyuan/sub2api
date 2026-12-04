@@ -205,18 +205,20 @@ func (s *APIKeyService) ModelListingGroups(ctx context.Context, key *APIKey, acc
 			continue
 		}
 		if group.IsSubscriptionType() {
-			if s.userSubRepo == nil {
-				return nil, infraerrors.ServiceUnavailable("MODEL_LISTING_UNAVAILABLE", "Subscription authorization is unavailable")
-			}
-			sub, err := s.userSubRepo.GetActiveByUserIDAndGroupID(ctx, key.UserID, id)
-			if errors.Is(err, ErrSubscriptionNotFound) || errors.Is(err, ErrSubscriptionExpired) {
-				continue
-			}
-			if err != nil {
-				return nil, err
-			}
-			if sub == nil || !sub.IsActive() {
-				continue
+			if !key.User.IsAdmin() {
+				if s.userSubRepo == nil {
+					return nil, infraerrors.ServiceUnavailable("MODEL_LISTING_UNAVAILABLE", "Subscription authorization is unavailable")
+				}
+				sub, err := s.userSubRepo.GetActiveByUserIDAndGroupID(ctx, key.UserID, id)
+				if errors.Is(err, ErrSubscriptionNotFound) || errors.Is(err, ErrSubscriptionExpired) {
+					continue
+				}
+				if err != nil {
+					return nil, err
+				}
+				if sub == nil || !sub.IsActive() {
+					continue
+				}
 			}
 		} else if !key.User.CanBindGroup(id, group.IsExclusive) {
 			continue

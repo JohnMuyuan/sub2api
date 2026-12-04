@@ -150,7 +150,8 @@ func BindOpenAIRequestTimezone(req *http.Request, proxy string) (*http.Request, 
 	if openAIAgentRecoveryPreservesHistory(req.Context()) {
 		return clone, nil
 	}
-	if req.GetBody == nil || (req.Header.Get("Content-Type") != "" && !strings.HasPrefix(strings.ToLower(req.Header.Get("Content-Type")), "application/json")) {
+	contentType := headerValueCI(req.Header, "Content-Type")
+	if req.GetBody == nil || (contentType != "" && !strings.HasPrefix(strings.ToLower(contentType), "application/json")) {
 		return clone, nil
 	}
 	reader, err := req.GetBody()
@@ -166,6 +167,7 @@ func BindOpenAIRequestTimezone(req *http.Request, proxy string) (*http.Request, 
 	clone.Body = &requestTimezoneBody{Reader: bytes.NewReader(body), original: req.Body}
 	clone.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(body)), nil }
 	clone.ContentLength = int64(len(body))
+	deleteHeaderCI(clone.Header, "Content-Length")
 	return clone, nil
 }
 

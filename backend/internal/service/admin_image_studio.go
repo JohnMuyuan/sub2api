@@ -45,22 +45,27 @@ import (
 	"github.com/google/uuid"
 	xdraw "golang.org/x/image/draw"
 	_ "golang.org/x/image/webp"
+	"golang.org/x/sync/singleflight"
 )
 
 const (
-	imageStudioRouteGroup      = "group"
-	imageStudioRouteAccount    = "account"
-	imageStudioInternalKey     = "Image Studio"
-	imageStudioStatusRunning   = "running"
-	imageStudioStatusSucceeded = "succeeded"
-	imageStudioStatusFailed    = "failed"
-	imageStudioAssetURLTTL     = 24 * time.Hour
-	imageStudioTaskTimeout     = 30 * time.Minute
-	imageStudioMaxRefBytes     = 20 << 20
-	imageStudioMaxFailovers    = 3
-	imageStudioCancelReason    = "generation cancelled"
-	imageStudioTimeoutReason   = "generation timed out"
-	imageStudioRestartReason   = "server restarted while generating"
+	imageStudioRouteGroup       = "group"
+	imageStudioRouteAccount     = "account"
+	imageStudioInternalKey      = "Image Studio"
+	imageStudioStatusRunning    = "running"
+	imageStudioStatusSucceeded  = "succeeded"
+	imageStudioStatusFailed     = "failed"
+	imageStudioAssetURLTTL      = 24 * time.Hour
+	imageStudioAssetURLBucket   = 6 * time.Hour
+	imageStudioTaskTimeout      = 30 * time.Minute
+	imageStudioMaxRefBytes      = 20 << 20
+	imageStudioMaxRefs          = 14
+	imageStudioMaxThumbPixels   = 64_000_000
+	imageStudioThumbConcurrency = 4
+	imageStudioMaxFailovers     = 3
+	imageStudioCancelReason     = "generation cancelled"
+	imageStudioTimeoutReason    = "generation timed out"
+	imageStudioRestartReason    = "server restarted while generating"
 )
 
 var (
@@ -270,12 +275,16 @@ type AdminImageStudioService struct {
 	storageSettings *ImageStorageSettingService
 	cfg             *config.Config
 
-	internalKeyMu sync.Mutex
-	recoverMu     sync.Mutex
-	recovered     bool
-	activeMu      sync.Mutex
-	activeTasks   map[int64]activeStudioTask
-	batchRunner   func(ctx context.Context, group *Group, account *Account, model, prompt, aspectRatio, imageSize, inputFidelity string, count int, refs []studioBinaryRef, history []studioTurnText) (*studioAccountRunResult, error)
+	internalKeyMu   sync.Mutex
+	recoverMu       sync.Mutex
+	recovered       bool
+	bootTime        time.Time
+	ephemeralSecret []byte
+	thumbGroup      singleflight.Group
+	thumbSem        chan struct{}
+	activeMu        sync.Mutex
+	activeTasks     map[int64]activeStudioTask
+	batchRunner     func(ctx context.Context, group *Group, account *Account, model, prompt, aspectRatio, imageSize, inputFidelity string, count int, refs []studioBinaryRef, history []studioTurnText) (*studioAccountRunResult, error)
 }
 
 func NewAdminImageStudioService(
@@ -291,6 +300,8 @@ func NewAdminImageStudioService(
 	storageSettings *ImageStorageSettingService,
 	cfg *config.Config,
 ) *AdminImageStudioService {
+	ephemeral := make([]byte, 32)
+	_, _ = rand.Read(ephemeral)
 	return &AdminImageStudioService{
 		repo:            repo,
 		groupRepo:       groupRepo,
@@ -303,6 +314,9 @@ func NewAdminImageStudioService(
 		antigravitySvc:  antigravitySvc,
 		storageSettings: storageSettings,
 		cfg:             cfg,
+		bootTime:        time.Now(),
+		ephemeralSecret: ephemeral,
+		thumbSem:        make(chan struct{}, imageStudioThumbConcurrency),
 		activeTasks:     make(map[int64]activeStudioTask),
 	}
 }
@@ -317,9 +331,17 @@ func (s *AdminImageStudioService) studioBaseDir() string {
 
 func (s *AdminImageStudioService) signingSecret() []byte {
 	if s.cfg != nil && strings.TrimSpace(s.cfg.JWT.Secret) != "" {
-		return []byte(s.cfg.JWT.Secret)
+		mac := hmac.New(sha256.New, []byte(strings.TrimSpace(s.cfg.JWT.Secret)))
+		_, _ = mac.Write([]byte("image-studio-asset-v1"))
+		return mac.Sum(nil)
 	}
-	return []byte("sub2api-admin-image-studio-default-secret")
+	if len(s.ephemeralSecret) > 0 {
+		return s.ephemeralSecret
+	}
+	fallback := make([]byte, 32)
+	_, _ = rand.Read(fallback)
+	s.ephemeralSecret = fallback
+	return fallback
 }
 
 func (s *AdminImageStudioService) signAssetURL(localKey string) string {
@@ -327,7 +349,9 @@ func (s *AdminImageStudioService) signAssetURL(localKey string) string {
 	if localKey == "" {
 		return ""
 	}
-	exp := time.Now().Add(imageStudioAssetURLTTL).Unix()
+	// Quantize expiry to 6h buckets while guaranteeing >= 24h validity so browser
+	// Cache-Control works across polls and page refreshes.
+	exp := time.Now().UTC().Truncate(imageStudioAssetURLBucket).Add(imageStudioAssetURLTTL + imageStudioAssetURLBucket).Unix()
 	mac := hmac.New(sha256.New, s.signingSecret())
 	_, _ = mac.Write([]byte(localKey))
 	_, _ = mac.Write([]byte("|"))
@@ -406,77 +430,113 @@ func (s *AdminImageStudioService) ResolveAssetThumbnail(localKey, fullPath, thum
 		return thumbPath, "image/jpeg"
 	}
 
-	f, err := os.Open(fullPath)
-	if err != nil {
-		return fullPath, ""
-	}
-	srcImg, _, decodeErr := image.Decode(f)
-	_ = f.Close()
-	if decodeErr != nil {
-		return fullPath, ""
-	}
+	sfKey := preset + "|" + localKey
+	res, _, _ := s.thumbGroup.Do(sfKey, func() (any, error) {
+		if thumbInfo, statErr := os.Stat(thumbPath); statErr == nil && !thumbInfo.IsDir() && !thumbInfo.ModTime().Before(srcInfo.ModTime()) {
+			return thumbPath, nil
+		}
+		if s.thumbSem != nil {
+			s.thumbSem <- struct{}{}
+			defer func() { <-s.thumbSem }()
+		}
+		// Guard against decompression bombs before allocating full pixel buffers.
+		cf, err := os.Open(fullPath)
+		if err != nil {
+			return "", err
+		}
+		cfgImg, _, cfgErr := image.DecodeConfig(cf)
+		_ = cf.Close()
+		if cfgErr != nil || cfgImg.Width <= 0 || cfgImg.Height <= 0 || int64(cfgImg.Width)*int64(cfgImg.Height) > imageStudioMaxThumbPixels {
+			return "", errors.New("image dimensions unsupported for thumbnail")
+		}
+		if cfgImg.Width <= maxEdge && cfgImg.Height <= maxEdge && srcInfo.Size() <= 120*1024 {
+			return "", nil
+		}
 
-	bounds := srcImg.Bounds()
-	srcW, srcH := bounds.Dx(), bounds.Dy()
-	if srcW <= 0 || srcH <= 0 {
-		return fullPath, ""
-	}
-	if srcW <= maxEdge && srcH <= maxEdge && srcInfo.Size() <= 120*1024 {
-		return fullPath, ""
-	}
+		f, err := os.Open(fullPath)
+		if err != nil {
+			return "", err
+		}
+		srcImg, _, decodeErr := image.Decode(f)
+		_ = f.Close()
+		if decodeErr != nil {
+			return "", decodeErr
+		}
 
-	dstW, dstH := srcW, srcH
-	if srcW >= srcH && srcW > maxEdge {
-		dstW = maxEdge
-		dstH = max(1, int(int64(srcH)*int64(maxEdge)/int64(srcW)))
-	} else if srcH > srcW && srcH > maxEdge {
-		dstH = maxEdge
-		dstW = max(1, int(int64(srcW)*int64(maxEdge)/int64(srcH)))
-	}
+		bounds := srcImg.Bounds()
+		srcW, srcH := bounds.Dx(), bounds.Dy()
+		if srcW <= 0 || srcH <= 0 {
+			return "", nil
+		}
 
-	dst := image.NewRGBA(image.Rect(0, 0, dstW, dstH))
-	xdraw.Draw(dst, dst.Bounds(), image.NewUniform(color.RGBA{R: 255, G: 255, B: 255, A: 255}), image.Point{}, xdraw.Src)
-	xdraw.BiLinear.Scale(dst, dst.Bounds(), srcImg, bounds, xdraw.Over, nil)
+		dstW, dstH := srcW, srcH
+		if srcW >= srcH && srcW > maxEdge {
+			dstW = maxEdge
+			dstH = max(1, int(int64(srcH)*int64(maxEdge)/int64(srcW)))
+		} else if srcH > srcW && srcH > maxEdge {
+			dstH = maxEdge
+			dstW = max(1, int(int64(srcW)*int64(maxEdge)/int64(srcH)))
+		}
 
-	if err := os.MkdirAll(filepath.Dir(thumbPath), 0o755); err != nil {
-		return fullPath, ""
+		dst := image.NewRGBA(image.Rect(0, 0, dstW, dstH))
+		xdraw.Draw(dst, dst.Bounds(), image.NewUniform(color.RGBA{R: 255, G: 255, B: 255, A: 255}), image.Point{}, xdraw.Src)
+		xdraw.BiLinear.Scale(dst, dst.Bounds(), srcImg, bounds, xdraw.Over, nil)
+
+		if err := os.MkdirAll(filepath.Dir(thumbPath), 0o755); err != nil {
+			return "", err
+		}
+		tmpPath := thumbPath + "." + uuid.NewString() + ".tmp"
+		outFile, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+		if err != nil {
+			return "", err
+		}
+		encErr := jpeg.Encode(outFile, dst, &jpeg.Options{Quality: 82})
+		closeErr := outFile.Close()
+		if encErr != nil || closeErr != nil {
+			_ = os.Remove(tmpPath)
+			return "", errors.New("thumbnail encode failed")
+		}
+		if err := os.Rename(tmpPath, thumbPath); err != nil {
+			_ = os.Remove(tmpPath)
+			return "", err
+		}
+		return thumbPath, nil
+	})
+	if p, ok := res.(string); ok && p != "" {
+		return p, "image/jpeg"
 	}
-	tmpPath := thumbPath + "." + uuid.NewString() + ".tmp"
-	outFile, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
-	if err != nil {
-		return fullPath, ""
-	}
-	encErr := jpeg.Encode(outFile, dst, &jpeg.Options{Quality: 82})
-	closeErr := outFile.Close()
-	if encErr != nil || closeErr != nil {
-		_ = os.Remove(tmpPath)
-		return fullPath, ""
-	}
-	if err := os.Rename(tmpPath, thumbPath); err != nil {
-		_ = os.Remove(tmpPath)
-		return fullPath, ""
-	}
-	return thumbPath, "image/jpeg"
+	return fullPath, ""
 }
 
-func (s *AdminImageStudioService) resolveSafeLocalPath(localKey string) (string, error) {
+func (s *AdminImageStudioService) resolveSafeLocalPathWithKey(localKey string) (string, string, error) {
 	cleaned := filepath.Clean(filepath.FromSlash(strings.TrimSpace(localKey)))
 	if cleaned == "." || strings.HasPrefix(cleaned, "..") || filepath.IsAbs(cleaned) {
-		return "", errors.New("invalid asset key")
+		return "", "", errors.New("invalid asset key")
+	}
+	canonical := filepath.ToSlash(cleaned)
+	for _, seg := range strings.Split(canonical, "/") {
+		if seg == "" || strings.HasPrefix(seg, ".") {
+			return "", "", errors.New("invalid asset key segment")
+		}
 	}
 	baseAbs, err := filepath.Abs(s.studioBaseDir())
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	targetAbs, err := filepath.Abs(filepath.Join(baseAbs, cleaned))
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	rel, err := filepath.Rel(baseAbs, targetAbs)
 	if err != nil || rel == "." || strings.HasPrefix(rel, "..") {
-		return "", errors.New("asset path escapes studio directory")
+		return "", "", errors.New("asset path escapes studio directory")
 	}
-	return targetAbs, nil
+	return targetAbs, filepath.ToSlash(rel), nil
+}
+
+func (s *AdminImageStudioService) resolveSafeLocalPath(localKey string) (string, error) {
+	fullPath, _, err := s.resolveSafeLocalPathWithKey(localKey)
+	return fullPath, err
 }
 
 func (s *AdminImageStudioService) decorateSession(sess *ImageStudioSession) *ImageStudioSession {
@@ -531,6 +591,10 @@ func studioSHA256Hex(data []byte) string {
 }
 
 func (s *AdminImageStudioService) assetPublicURL(asset ImageStudioAsset) string {
+	remoteURL := strings.TrimSpace(asset.RemoteURL)
+	if remoteURL == "" {
+		return s.signAssetURL(asset.LocalKey)
+	}
 	if asset.LocalKey != "" {
 		if fullPath, err := s.resolveSafeLocalPath(asset.LocalKey); err == nil {
 			if _, statErr := os.Stat(fullPath); statErr == nil {
@@ -538,10 +602,7 @@ func (s *AdminImageStudioService) assetPublicURL(asset ImageStudioAsset) string 
 			}
 		}
 	}
-	if strings.TrimSpace(asset.RemoteURL) != "" {
-		return asset.RemoteURL
-	}
-	return s.signAssetURL(asset.LocalKey)
+	return remoteURL
 }
 
 func (s *AdminImageStudioService) saveAsset(ctx context.Context, mimeType, label, revisedPrompt string, data []byte) (ImageStudioAsset, error) {
@@ -748,6 +809,10 @@ func (s *AdminImageStudioService) GetCatalog(ctx context.Context) (*ImageStudioC
 	return &catalog, nil
 }
 
+type studioRunningTurnsBeforeFailer interface {
+	FailRunningTurnsBefore(ctx context.Context, reason string, before time.Time) error
+}
+
 func (s *AdminImageStudioService) recoverStaleRunningTurns() {
 	if s.repo == nil {
 		return
@@ -759,7 +824,13 @@ func (s *AdminImageStudioService) recoverStaleRunningTurns() {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if err := s.repo.FailRunningTurns(ctx, imageStudioRestartReason); err != nil {
+	var err error
+	if scoped, ok := s.repo.(studioRunningTurnsBeforeFailer); ok && !s.bootTime.IsZero() {
+		err = scoped.FailRunningTurnsBefore(ctx, imageStudioRestartReason, s.bootTime)
+	} else {
+		err = s.repo.FailRunningTurns(ctx, imageStudioRestartReason)
+	}
+	if err != nil {
 		logger.LegacyPrintf("service.admin_image_studio", "recover running turns failed: %v", err)
 		return
 	}
@@ -819,7 +890,7 @@ func (s *AdminImageStudioService) ListSessions(ctx context.Context, search strin
 func (s *AdminImageStudioService) CreateSession(ctx context.Context, userID int64, in *ImageStudioSession) (*ImageStudioSession, error) {
 	sess := &ImageStudioSession{
 		UserID:      userID,
-		Title:       strings.TrimSpace(in.Title),
+		Title:       truncateStudioRunes(strings.TrimSpace(in.Title), 120),
 		RouteMode:   normalizeStudioRouteMode(in.RouteMode),
 		GroupID:     in.GroupID,
 		AccountID:   in.AccountID,
@@ -970,9 +1041,14 @@ func (s *AdminImageStudioService) CreatePreset(ctx context.Context, userID int64
 	dataURL := strings.TrimSpace(in.DataURL)
 
 	if localKey != "" {
+		_, canonicalKey, pathErr := s.resolveSafeLocalPathWithKey(localKey)
+		if pathErr != nil {
+			return nil, infraerrors.BadRequest("INVALID_PRESET_ASSET", "invalid image asset key")
+		}
+		localKey = canonicalKey
 		data, mimeType, err := s.readAssetBytes(ImageStudioAsset{LocalKey: localKey})
 		if err != nil {
-			return nil, infraerrors.BadRequest("INVALID_PRESET_ASSET", fmt.Sprintf("failed to load image asset: %v", err))
+			return nil, infraerrors.BadRequest("INVALID_PRESET_ASSET", "failed to load image asset")
 		}
 		if existing, err := s.repo.FindPresetByLocalKey(ctx, localKey); err == nil && existing != nil {
 			if name != "" && name != existing.Name {
@@ -1079,13 +1155,18 @@ func (s *AdminImageStudioService) DeletePreset(ctx context.Context, id int64) er
 	return nil
 }
 
+func ClampImageStudioGalleryPageSize(pageSize int) int {
+	if pageSize <= 0 || pageSize > 100 {
+		return 36
+	}
+	return pageSize
+}
+
 func (s *AdminImageStudioService) ListGallery(ctx context.Context, search string, page, pageSize int) ([]ImageStudioGalleryItem, int64, error) {
 	if page < 1 {
 		page = 1
 	}
-	if pageSize <= 0 || pageSize > 100 {
-		pageSize = 36
-	}
+	pageSize = ClampImageStudioGalleryPageSize(pageSize)
 	rows, total, err := s.repo.ListGalleryTurns(ctx, search, (page-1)*pageSize, pageSize)
 	if err != nil {
 		return nil, 0, err
@@ -1170,6 +1251,9 @@ func (s *AdminImageStudioService) Generate(ctx context.Context, userID int64, in
 		if !acc.IsActive() {
 			return nil, infraerrors.BadRequest("ACCOUNT_INACTIVE", "selected account is not active")
 		}
+		if !studioPlatformSupportsImages(acc.Platform) {
+			return nil, infraerrors.BadRequest("UNSUPPORTED_IMAGE_PLATFORM", fmt.Sprintf("platform %s does not support image generation", acc.Platform))
+		}
 		directAccount = acc
 	} else {
 		if in.GroupID == nil || *in.GroupID <= 0 {
@@ -1193,6 +1277,10 @@ func (s *AdminImageStudioService) Generate(ctx context.Context, userID int64, in
 		candidates = list
 	}
 
+	if len(in.ReferenceAssetKeys)+len(in.ReferenceUploads) > imageStudioMaxRefs {
+		return nil, infraerrors.BadRequest("TOO_MANY_REFERENCES", fmt.Sprintf("at most %d reference images are supported", imageStudioMaxRefs))
+	}
+
 	var sess *ImageStudioSession
 	var priorTurns []*ImageStudioTurn
 	if in.SessionID > 0 {
@@ -1208,7 +1296,19 @@ func (s *AdminImageStudioService) Generate(ctx context.Context, userID int64, in
 		if err != nil {
 			return nil, err
 		}
-	} else {
+	}
+
+	refs, newlySavedAssets, err := s.prepareReferenceImages(ctx, priorTurns, in)
+	if err != nil {
+		return nil, err
+	}
+	cleanupNewlySaved := func() {
+		if len(newlySavedAssets) > 0 {
+			s.cleanupLocalFiles(newlySavedAssets)
+		}
+	}
+
+	if sess == nil {
 		created, err := s.repo.CreateSession(ctx, &ImageStudioSession{
 			UserID:      userID,
 			Title:       deriveStudioSessionTitle(prompt),
@@ -1222,6 +1322,7 @@ func (s *AdminImageStudioService) Generate(ctx context.Context, userID int64, in
 			MultiTurn:   in.MultiTurn,
 		})
 		if err != nil {
+			cleanupNewlySaved()
 			return nil, err
 		}
 		sess = created
@@ -1235,10 +1336,6 @@ func (s *AdminImageStudioService) Generate(ctx context.Context, userID int64, in
 		}
 	}
 
-	refs, err := s.prepareReferenceImages(ctx, priorTurns, in)
-	if err != nil {
-		return nil, err
-	}
 	var history []studioTurnText
 	if in.MultiTurn && len(priorTurns) > 0 {
 		for _, pt := range priorTurns {
@@ -1286,6 +1383,7 @@ func (s *AdminImageStudioService) Generate(ctx context.Context, userID int64, in
 
 	savedTurn, err := s.repo.CreateTurn(ctx, turn)
 	if err != nil {
+		cleanupNewlySaved()
 		return nil, err
 	}
 
@@ -1386,13 +1484,29 @@ func (s *AdminImageStudioService) runTurnAsync(
 		update.Platform = usedAccount.Platform
 	}
 
+	updateTurnWithRetry := func(u *ImageStudioTurn) (*ImageStudioTurn, error) {
+		var lastErr error
+		backoffs := []time.Duration{0, 300 * time.Millisecond, time.Second}
+		for _, wait := range backoffs {
+			if wait > 0 {
+				time.Sleep(wait)
+			}
+			persistCtx, persistCancel := context.WithTimeout(context.Background(), 15*time.Second)
+			res, err := s.repo.UpdateTurn(persistCtx, u)
+			persistCancel()
+			if err == nil {
+				return res, nil
+			}
+			lastErr = err
+		}
+		return nil, lastErr
+	}
+
 	persistFailure := func(msg string) {
 		update.Status = imageStudioStatusFailed
 		update.ErrorMessage = truncateStudioRunes(msg, 500)
 		update.OutputAssets = []ImageStudioAsset{}
-		persistCtx, persistCancel := context.WithTimeout(context.Background(), 15*time.Second)
-		defer persistCancel()
-		if _, err := s.repo.UpdateTurn(persistCtx, &update); err != nil {
+		if _, err := updateTurnWithRetry(&update); err != nil {
 			logger.LegacyPrintf("service.admin_image_studio", "turn=%d persist failure failed: %v", turn.ID, err)
 		}
 	}
@@ -1445,9 +1559,7 @@ func (s *AdminImageStudioService) runTurnAsync(
 	update.ErrorMessage = ""
 	update.OutputAssets = outAssets
 
-	persistCtx, persistCancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer persistCancel()
-	updated, err := s.repo.UpdateTurn(persistCtx, &update)
+	updated, err := updateTurnWithRetry(&update)
 	if err != nil || updated == nil {
 		s.cleanupLocalFiles(outAssets)
 		if err != nil {
@@ -1485,14 +1597,20 @@ func (s *AdminImageStudioService) prepareReferenceImages(
 	ctx context.Context,
 	priorTurns []*ImageStudioTurn,
 	in ImageStudioGenerateInput,
-) ([]studioBinaryRef, error) {
+) ([]studioBinaryRef, []ImageStudioAsset, error) {
 	var refs []studioBinaryRef
+	var newlySaved []ImageStudioAsset
 
 	for _, key := range in.ReferenceAssetKeys {
 		key = strings.TrimSpace(key)
 		if key == "" {
 			continue
 		}
+		_, canonicalKey, pathErr := s.resolveSafeLocalPathWithKey(key)
+		if pathErr != nil {
+			return nil, nil, infraerrors.BadRequest("INVALID_REFERENCE_ASSET", "invalid reference image asset")
+		}
+		key = canonicalKey
 		asset := ImageStudioAsset{LocalKey: key, Label: "历史参考图"}
 		matched := false
 		for _, pt := range priorTurns {
@@ -1525,47 +1643,59 @@ func (s *AdminImageStudioService) prepareReferenceImages(
 		}
 		data, mimeType, err := s.readAssetBytes(asset)
 		if err != nil {
-			return nil, infraerrors.BadRequest("INVALID_REFERENCE_ASSET", fmt.Sprintf("failed to load reference image: %v", err))
+			return nil, nil, infraerrors.BadRequest("INVALID_REFERENCE_ASSET", "failed to load reference image")
 		}
 		asset.MimeType = mimeType
 		refs = append(refs, studioBinaryRef{Asset: asset, MimeType: mimeType, Data: data})
 	}
 
+	type decodedUpload struct {
+		data     []byte
+		mimeType string
+		label    string
+	}
+	decodedUploads := make([]decodedUpload, 0, len(in.ReferenceUploads))
 	for idx, up := range in.ReferenceUploads {
 		if strings.TrimSpace(up.DataURL) == "" {
 			continue
 		}
 		data, mimeType, err := decodeStudioDataURL(up.DataURL)
 		if err != nil {
-			return nil, infraerrors.BadRequest("INVALID_REFERENCE_UPLOAD", err.Error())
+			return nil, nil, infraerrors.BadRequest("INVALID_REFERENCE_UPLOAD", err.Error())
 		}
 		if len(data) > imageStudioMaxRefBytes {
-			return nil, infraerrors.BadRequest("REFERENCE_TOO_LARGE", "reference image exceeds 20MB limit")
+			return nil, nil, infraerrors.BadRequest("REFERENCE_TOO_LARGE", "reference image exceeds 20MB limit")
 		}
 		label := strings.TrimSpace(up.Label)
 		if label == "" {
 			label = fmt.Sprintf("参考图 %d", idx+1)
 		}
+		decodedUploads = append(decodedUploads, decodedUpload{data: data, mimeType: mimeType, label: label})
+	}
+
+	for _, up := range decodedUploads {
 		if s.repo != nil {
-			if preset, findErr := s.repo.FindPresetBySHA256(ctx, studioSHA256Hex(data)); findErr == nil && preset != nil && s.localFileExists(preset.LocalKey) {
+			if preset, findErr := s.repo.FindPresetBySHA256(ctx, studioSHA256Hex(up.data)); findErr == nil && preset != nil && s.localFileExists(preset.LocalKey) {
 				reused := ImageStudioAsset{
 					AssetID:   preset.AssetID,
 					MimeType:  preset.MimeType,
-					Label:     label,
+					Label:     up.label,
 					SizeBytes: preset.SizeBytes,
 					LocalKey:  preset.LocalKey,
 					RemoteURL: preset.RemoteURL,
 				}
 				reused.URL = s.assetPublicURL(reused)
-				refs = append(refs, studioBinaryRef{Asset: reused, MimeType: reused.MimeType, Data: data})
+				refs = append(refs, studioBinaryRef{Asset: reused, MimeType: reused.MimeType, Data: up.data})
 				continue
 			}
 		}
-		saved, err := s.saveAsset(ctx, mimeType, label, "", data)
+		saved, err := s.saveAsset(ctx, up.mimeType, up.label, "", up.data)
 		if err != nil {
-			return nil, err
+			s.cleanupLocalFiles(newlySaved)
+			return nil, nil, err
 		}
-		refs = append(refs, studioBinaryRef{Asset: saved, MimeType: saved.MimeType, Data: data})
+		newlySaved = append(newlySaved, saved)
+		refs = append(refs, studioBinaryRef{Asset: saved, MimeType: saved.MimeType, Data: up.data})
 	}
 
 	if len(refs) == 0 && in.MultiTurn && len(priorTurns) > 0 {
@@ -1584,7 +1714,7 @@ func (s *AdminImageStudioService) prepareReferenceImages(
 		}
 	}
 
-	return refs, nil
+	return refs, newlySaved, nil
 }
 
 func (s *AdminImageStudioService) selectGroupCandidates(ctx context.Context, group *Group, model string) ([]Account, error) {
@@ -2376,11 +2506,18 @@ func downloadStudioImageURL(ctx context.Context, rawURL string) ([]byte, string,
 	if resp.StatusCode != http.StatusOK {
 		return nil, "", fmt.Errorf("status %d", resp.StatusCode)
 	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, defaultImageMaxDownloadBytes))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, defaultImageMaxDownloadBytes+1))
 	if err != nil {
 		return nil, "", err
 	}
-	return data, normalizeStudioImageMime(resp.Header.Get("Content-Type"), data), nil
+	if int64(len(data)) > defaultImageMaxDownloadBytes {
+		return nil, "", errors.New("downloaded image exceeds size limit")
+	}
+	detected, ok := detectAllowedStudioImageMime(data)
+	if !ok {
+		return nil, "", errors.New("downloaded payload is not a supported image")
+	}
+	return data, detected, nil
 }
 
 func (s *AdminImageStudioService) recordStudioUsageBestEffort(userID int64, group *Group, account *Account, turn *ImageStudioTurn, traceCollector *usagetrace.Collector) {
@@ -2673,32 +2810,51 @@ func stripEchoedStudioResponseText(res *studioAccountRunResult, sentPrompts ...s
 
 func decodeStudioDataURL(input string) ([]byte, string, error) {
 	trimmed := strings.TrimSpace(input)
-	if !strings.HasPrefix(trimmed, "data:") {
-		raw, err := base64.StdEncoding.DecodeString(trimmed)
-		if err != nil {
-			return nil, "", errors.New("invalid base64 image payload")
+	maxEncodedLen := (imageStudioMaxRefBytes*4)/3 + 64
+	payload := trimmed
+	if strings.HasPrefix(trimmed, "data:") {
+		comma := strings.IndexByte(trimmed, ',')
+		if comma <= 5 {
+			return nil, "", errors.New("invalid image data URL")
 		}
-		return raw, normalizeStudioImageMime("", raw), nil
+		payload = strings.TrimSpace(trimmed[comma+1:])
 	}
-	comma := strings.IndexByte(trimmed, ',')
-	if comma <= 5 {
-		return nil, "", errors.New("invalid image data URL")
+	if len(payload) == 0 {
+		return nil, "", errors.New("image payload is empty")
 	}
-	meta := trimmed[5:comma]
-	payload := trimmed[comma+1:]
-	mimeType := "image/png"
-	if semi := strings.IndexByte(meta, ';'); semi >= 0 {
-		if m := strings.TrimSpace(meta[:semi]); m != "" {
-			mimeType = m
-		}
-	} else if m := strings.TrimSpace(meta); m != "" {
-		mimeType = m
+	if len(payload) > maxEncodedLen {
+		return nil, "", errors.New("reference image exceeds 20MB limit")
 	}
-	raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(payload))
+	raw, err := base64.StdEncoding.DecodeString(payload)
 	if err != nil {
 		return nil, "", errors.New("invalid base64 image data")
 	}
-	return raw, normalizeStudioImageMime(mimeType, raw), nil
+	if len(raw) == 0 {
+		return nil, "", errors.New("image payload is empty")
+	}
+	detected, ok := detectAllowedStudioImageMime(raw)
+	if !ok {
+		return nil, "", errors.New("unsupported image format; expected PNG, JPEG, WebP, or GIF")
+	}
+	return raw, detected, nil
+}
+
+func detectAllowedStudioImageMime(data []byte) (string, bool) {
+	if len(data) == 0 {
+		return "", false
+	}
+	switch http.DetectContentType(data) {
+	case "image/png":
+		return "image/png", true
+	case "image/jpeg":
+		return "image/jpeg", true
+	case "image/webp":
+		return "image/webp", true
+	case "image/gif":
+		return "image/gif", true
+	default:
+		return "", false
+	}
 }
 
 func normalizeStudioImageMime(hint string, data []byte) string {

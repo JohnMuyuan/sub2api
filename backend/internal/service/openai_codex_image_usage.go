@@ -205,10 +205,23 @@ func buildCodexImageUsageProgressFromExtra(extra map[string]any, now time.Time) 
 			}
 		}
 
-		// 窗口已过期（resetAt 在 now 之前）→ 额度已重置，归零
+		var updatedAt *time.Time
+		if updatedAtRaw, ok := extra[codexImageUsageUpdatedAtKey]; ok {
+			if parsedUpdatedAt, err := parseTime(fmt.Sprint(updatedAtRaw)); err == nil {
+				updatedAt = &parsedUpdatedAt
+			}
+		}
+
+		// 窗口已过期（resetAt 在 now 之前）→ 额度已重置，归零；
+		// 但若采样更新时间不早于 resetAt，说明 resetAt 来自旧窗口而本次仅上报了 used_percent，不误清零。
 		if progress.ResetsAt != nil && !now.Before(*progress.ResetsAt) {
-			progress.Utilization = 0
-			progress.RemainingSeconds = 0
+			if updatedAt == nil || updatedAt.Before(*progress.ResetsAt) {
+				progress.Utilization = 0
+				progress.RemainingSeconds = 0
+			} else {
+				progress.ResetsAt = nil
+				progress.RemainingSeconds = 0
+			}
 		}
 		return progress
 	}

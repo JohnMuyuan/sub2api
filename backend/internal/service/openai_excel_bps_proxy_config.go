@@ -125,6 +125,15 @@ func (s *adminServiceImpl) validateExcelBPSProxySettingsChange(ctx context.Conte
 	if !supplied && len(ids) == 0 {
 		return nil
 	}
+	if _, scoped := ObserverGroupIDs(ctx); scoped {
+		unchanged := previous != nil &&
+			previous.Extra[ExcelBPSProxyModeKey] == mode &&
+			slices.Equal(previous.ExcelBPSRequestProxyIDs(), ids)
+		if !unchanged {
+			return ErrObserverScope
+		}
+		return nil
+	}
 	if account.Platform != PlatformOpenAI || account.Type != AccountTypeOAuth || account.IsShadow() || account.IsOpenAIAgentIdentity() || account.IsOpenAIPersonalAccessToken() {
 		return infraerrors.BadRequest("INVALID_BPS_PROXY_ACCOUNT", "BPS request proxies require an OpenAI OAuth account")
 	}

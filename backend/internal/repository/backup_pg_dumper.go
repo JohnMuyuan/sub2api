@@ -8,12 +8,52 @@ import (
 	"fmt"
 	"io"
 	"os/exec"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
+
+const pgCommandOutputTailBytes = 64 << 10
+
+type boundedTailBuffer struct {
+	mu  sync.Mutex
+	max int
+	buf []byte
+}
+
+func newBoundedTailBuffer(max int) *boundedTailBuffer {
+	if max <= 0 {
+		max = pgCommandOutputTailBytes
+	}
+	return &boundedTailBuffer{max: max}
+}
+
+func (b *boundedTailBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if len(p) >= b.max {
+		b.buf = append(b.buf[:0], p[len(p)-b.max:]...)
+		return len(p), nil
+	}
+	if overflow := len(b.buf) + len(p) - b.max; overflow > 0 {
+		copy(b.buf, b.buf[overflow:])
+		b.buf = b.buf[:len(b.buf)-overflow]
+	}
+	b.buf = append(b.buf, p...)
+	return len(p), nil
+}
+
+func (b *boundedTailBuffer) String() string {
+	if b == nil {
+		return ""
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return string(b.buf)
+}
 
 // PgDumper implements service.DBDumper using pg_dump/psql
 type PgDumper struct {
@@ -73,6 +113,9 @@ func (d *PgDumper) Dump(ctx context.Context) (io.ReadCloser, error) {
 		cmd.Env = append(cmd.Environ(), "PGSSLMODE="+d.cfg.SSLMode)
 	}
 
+	stderrBuf := newBoundedTailBuffer(pgCommandOutputTailBytes)
+	cmd.Stderr = stderrBuf
+
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return nil, errors.Join(fmt.Errorf("create stdout pipe: %w", err), releaseLock())
@@ -83,7 +126,7 @@ func (d *PgDumper) Dump(ctx context.Context) (io.ReadCloser, error) {
 		return nil, errors.Join(fmt.Errorf("start pg_dump: %w", err), releaseLock())
 	}
 
-	return &cmdReadCloser{ReadCloser: stdout, cmd: cmd, release: releaseLock}, nil
+	return &cmdReadCloser{ReadCloser: stdout, cmd: cmd, stderr: stderrBuf, release: releaseLock}, nil
 }
 
 func releaseBackupMigrationLock(conn *sql.Conn) error {
@@ -108,6 +151,8 @@ func discardSQLConnection(conn *sql.Conn) {
 // Restore executes psql to restore from a streaming reader
 func (d *PgDumper) Restore(ctx context.Context, data io.Reader) error {
 	args := []string{
+		"-X",
+		"-q",
 		"-h", d.cfg.Host,
 		"-p", fmt.Sprintf("%d", d.cfg.Port),
 		"-U", d.cfg.User,
@@ -128,11 +173,13 @@ func (d *PgDumper) Restore(ctx context.Context, data io.Reader) error {
 		cmd.Env = append(cmd.Environ(), "PGSSLMODE="+d.cfg.SSLMode)
 	}
 
+	outBuf := newBoundedTailBuffer(pgCommandOutputTailBytes)
 	cmd.Stdin = data
+	cmd.Stdout = outBuf
+	cmd.Stderr = outBuf
 
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("%v: %s", err, string(output))
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("%v: %s", err, strings.TrimSpace(outBuf.String()))
 	}
 	return nil
 }
@@ -141,6 +188,7 @@ func (d *PgDumper) Restore(ctx context.Context, data io.Reader) error {
 type cmdReadCloser struct {
 	io.ReadCloser
 	cmd       *exec.Cmd
+	stderr    *boundedTailBuffer
 	release   func() error
 	closeOnce sync.Once
 	closeErr  error
@@ -153,7 +201,11 @@ func (c *cmdReadCloser) Close() error {
 			closeErrs = append(closeErrs, fmt.Errorf("close pg_dump stdout: %w", err))
 		}
 		if err := c.cmd.Wait(); err != nil {
-			closeErrs = append(closeErrs, fmt.Errorf("pg_dump exited with error: %w", err))
+			if stderr := strings.TrimSpace(c.stderr.String()); stderr != "" {
+				closeErrs = append(closeErrs, fmt.Errorf("pg_dump exited with error: %w (stderr: %s)", err, stderr))
+			} else {
+				closeErrs = append(closeErrs, fmt.Errorf("pg_dump exited with error: %w", err))
+			}
 		}
 		if c.release != nil {
 			if err := c.release(); err != nil {

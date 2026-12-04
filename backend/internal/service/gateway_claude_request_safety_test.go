@@ -335,3 +335,59 @@ func TestClaudeSafetyOuterFailoverPreservesOriginalError(t *testing.T) {
 	require.True(t, original.ShouldRetryNextAccount(), "do not mutate a shared upstream error")
 	require.True(t, original.RetryableOnSameAccount)
 }
+
+func TestClaudeSafetyAllowsSingleRotated401RetryAndBlocks403(t *testing.T) {
+	t.Run("401 allows one retry with rotated token and blocks same or second 401", func(t *testing.T) {
+		s, u, c, account := claudeSafetyFixture(t)
+		u.send = func(*http.Request, *tlsfingerprint.Profile) (*http.Response, error) {
+			return &http.Response{StatusCode: http.StatusUnauthorized, Header: make(http.Header), Body: http.NoBody}, nil
+		}
+
+		req1 := claudeSafetyRequest()
+		setHeaderRaw(req1.Header, "Authorization", "Bearer expired-token")
+		resp, err := s.doClaudeRequest(c, account, req1, "", nil)
+		require.NoError(t, err)
+		require.Equal(t, http.StatusUnauthorized, resp.StatusCode)
+
+		// Same Authorization header must still be blocked.
+		reqSame := claudeSafetyRequest()
+		setHeaderRaw(reqSame.Header, "Authorization", "Bearer expired-token")
+		_, err = s.doClaudeRequest(c, account, reqSame, "", nil)
+		assertClaudeProtection(t, err, false)
+		require.Equal(t, 1, u.calls)
+
+		// Rotated Authorization header gets one retry attempt.
+		reqRotated := claudeSafetyRequest()
+		setHeaderRaw(reqRotated.Header, "Authorization", "Bearer refreshed-token")
+		resp, err = s.doClaudeRequest(c, account, reqRotated, "", nil)
+		require.NoError(t, err)
+		require.Equal(t, http.StatusUnauthorized, resp.StatusCode)
+		require.Equal(t, 2, u.calls)
+
+		// Second 401 permanently rejects the account for this request even with another token.
+		reqThird := claudeSafetyRequest()
+		setHeaderRaw(reqThird.Header, "Authorization", "Bearer third-token")
+		_, err = s.doClaudeRequest(c, account, reqThird, "", nil)
+		assertClaudeProtection(t, err, false)
+		require.Equal(t, 2, u.calls)
+	})
+
+	t.Run("403 never retries even with rotated token", func(t *testing.T) {
+		s, u, c, account := claudeSafetyFixture(t)
+		u.send = func(*http.Request, *tlsfingerprint.Profile) (*http.Response, error) {
+			return &http.Response{StatusCode: http.StatusForbidden, Header: make(http.Header), Body: http.NoBody}, nil
+		}
+
+		req1 := claudeSafetyRequest()
+		setHeaderRaw(req1.Header, "Authorization", "Bearer token-1")
+		resp, err := s.doClaudeRequest(c, account, req1, "", nil)
+		require.NoError(t, err)
+		require.Equal(t, http.StatusForbidden, resp.StatusCode)
+
+		req2 := claudeSafetyRequest()
+		setHeaderRaw(req2.Header, "Authorization", "Bearer token-2")
+		_, err = s.doClaudeRequest(c, account, req2, "", nil)
+		assertClaudeProtection(t, err, false)
+		require.Equal(t, 1, u.calls)
+	})
+}

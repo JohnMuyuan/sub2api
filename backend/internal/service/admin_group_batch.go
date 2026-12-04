@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
@@ -16,11 +17,20 @@ const (
 	BulkGroupModelAllowlistModeRemove  = "remove"
 	BulkGroupModelAllowlistModeDisable = "disable"
 
-	maxBulkUpdateGroups = 200
+	maxBulkUpdateGroups    = 200
+	maxBulkGroupAccountIDs = 500
 )
 
 type groupAccountUnbinder interface {
 	UnbindAccountsFromGroup(ctx context.Context, groupID int64, accountIDs []int64) (int64, error)
+}
+
+type groupAccountBinderWithCount interface {
+	BindAccountsToGroupWithCount(ctx context.Context, groupID int64, accountIDs []int64) (int64, error)
+}
+
+type groupBulkMutator interface {
+	ApplyBulkGroupMutation(ctx context.Context, groupID int64, allowlist *GroupModelAllowlist, addAccountIDs, removeAccountIDs []int64) error
 }
 
 // GroupAccountMutationResult 描述单分组添加或移除账号后的结果统计。
@@ -169,6 +179,9 @@ func applyBulkModelAllowlist(current GroupModelAllowlist, mode string, models []
 		if err != nil {
 			return current, false, err
 		}
+		if current.Enabled == next.Enabled && slices.Equal(current.Models, next.Models) {
+			return current, false, nil
+		}
 		return next, true, nil
 
 	case BulkGroupModelAllowlistModeAdd:
@@ -183,6 +196,9 @@ func applyBulkModelAllowlist(current GroupModelAllowlist, mode string, models []
 		})
 		if err != nil {
 			return current, false, err
+		}
+		if current.Enabled == next.Enabled && slices.Equal(current.Models, next.Models) {
+			return current, false, nil
 		}
 		return next, true, nil
 
@@ -248,6 +264,9 @@ func (s *adminServiceImpl) AddAccountsToGroup(ctx context.Context, groupID int64
 	if len(ids) == 0 {
 		return nil, infraerrors.BadRequest("ACCOUNT_IDS_REQUIRED", "account_ids must contain at least one positive account id")
 	}
+	if len(ids) > maxBulkGroupAccountIDs {
+		return nil, infraerrors.BadRequest("TOO_MANY_ACCOUNTS", fmt.Sprintf("at most %d accounts can be updated at once", maxBulkGroupAccountIDs))
+	}
 	if s.accountRepo == nil {
 		return nil, infraerrors.ServiceUnavailable("ACCOUNT_REPOSITORY_UNAVAILABLE", "account repository is not configured")
 	}
@@ -268,7 +287,13 @@ func (s *adminServiceImpl) AddAccountsToGroup(ctx context.Context, groupID int64
 		return nil, err
 	}
 
-	if err := s.groupRepo.BindAccountsToGroup(ctx, groupID, ids); err != nil {
+	affected := int64(len(ids))
+	if binder, ok := s.groupRepo.(groupAccountBinderWithCount); ok {
+		affected, err = binder.BindAccountsToGroupWithCount(ctx, groupID, ids)
+		if err != nil {
+			return nil, fmt.Errorf("failed to bind accounts to group: %w", err)
+		}
+	} else if err := s.groupRepo.BindAccountsToGroup(ctx, groupID, ids); err != nil {
 		return nil, fmt.Errorf("failed to bind accounts to group: %w", err)
 	}
 
@@ -279,7 +304,7 @@ func (s *adminServiceImpl) AddAccountsToGroup(ctx context.Context, groupID int64
 	}
 	return &GroupAccountMutationResult{
 		GroupID:            groupID,
-		AffectedCount:      int64(len(ids)),
+		AffectedCount:      affected,
 		AccountCount:       total,
 		ActiveAccountCount: active,
 	}, nil
@@ -293,6 +318,9 @@ func (s *adminServiceImpl) RemoveAccountsFromGroup(ctx context.Context, groupID 
 	ids := uniquePositiveGroupInt64s(accountIDs)
 	if len(ids) == 0 {
 		return nil, infraerrors.BadRequest("ACCOUNT_IDS_REQUIRED", "account_ids must contain at least one positive account id")
+	}
+	if len(ids) > maxBulkGroupAccountIDs {
+		return nil, infraerrors.BadRequest("TOO_MANY_ACCOUNTS", fmt.Sprintf("at most %d accounts can be updated at once", maxBulkGroupAccountIDs))
 	}
 
 	group, err := s.groupRepo.GetByID(ctx, groupID)
@@ -344,6 +372,20 @@ func (s *adminServiceImpl) BulkUpdateGroups(ctx context.Context, input *BulkUpda
 
 	addAccountIDs := uniquePositiveGroupInt64s(input.AddAccountIDs)
 	removeAccountIDs := uniquePositiveGroupInt64s(input.RemoveAccountIDs)
+	if len(addAccountIDs) > maxBulkGroupAccountIDs || len(removeAccountIDs) > maxBulkGroupAccountIDs {
+		return nil, infraerrors.BadRequest("TOO_MANY_ACCOUNTS", fmt.Sprintf("at most %d accounts can be added or removed at once", maxBulkGroupAccountIDs))
+	}
+	if len(addAccountIDs) > 0 && len(removeAccountIDs) > 0 {
+		removeSet := make(map[int64]struct{}, len(removeAccountIDs))
+		for _, id := range removeAccountIDs {
+			removeSet[id] = struct{}{}
+		}
+		for _, id := range addAccountIDs {
+			if _, conflict := removeSet[id]; conflict {
+				return nil, infraerrors.BadRequest("OVERLAPPING_ACCOUNT_IDS", fmt.Sprintf("account #%d cannot be both added and removed in the same bulk update", id))
+			}
+		}
+	}
 	if input.ModelAllowlist == nil && len(addAccountIDs) == 0 && len(removeAccountIDs) == 0 {
 		return nil, infraerrors.BadRequest("EMPTY_BULK_UPDATE", "at least one update operation (model_allowlist, add_account_ids, or remove_account_ids) is required")
 	}
@@ -426,28 +468,42 @@ func (s *adminServiceImpl) BulkUpdateGroups(ctx context.Context, input *BulkUpda
 			}
 		}
 
-		if allowlistChanged {
-			group.ModelAllowlist = nextAllowlist
-			if updateErr := s.groupRepo.Update(ctx, group); updateErr != nil {
-				recordFail(groupID, group.Name, updateErr)
+		if mutator, ok := s.groupRepo.(groupBulkMutator); ok {
+			var allowlistPtr *GroupModelAllowlist
+			if allowlistChanged {
+				allowlistPtr = &nextAllowlist
+			}
+			if mutErr := mutator.ApplyBulkGroupMutation(ctx, groupID, allowlistPtr, addAccountIDs, removeAccountIDs); mutErr != nil {
+				recordFail(groupID, group.Name, mutErr)
 				continue
 			}
-			if s.authCacheInvalidator != nil {
+			if allowlistChanged && s.authCacheInvalidator != nil {
 				s.authCacheInvalidator.InvalidateAuthCacheByGroupID(ctx, groupID)
 			}
-		}
-
-		if len(addAccountIDs) > 0 {
-			if bindErr := s.groupRepo.BindAccountsToGroup(ctx, groupID, addAccountIDs); bindErr != nil {
-				recordFail(groupID, group.Name, bindErr)
-				continue
+		} else {
+			if allowlistChanged {
+				group.ModelAllowlist = nextAllowlist
+				if updateErr := s.groupRepo.Update(ctx, group); updateErr != nil {
+					recordFail(groupID, group.Name, updateErr)
+					continue
+				}
+				if s.authCacheInvalidator != nil {
+					s.authCacheInvalidator.InvalidateAuthCacheByGroupID(ctx, groupID)
+				}
 			}
-		}
 
-		if len(removeAccountIDs) > 0 {
-			if _, unbindErr := unbinder.UnbindAccountsFromGroup(ctx, groupID, removeAccountIDs); unbindErr != nil {
-				recordFail(groupID, group.Name, unbindErr)
-				continue
+			if len(addAccountIDs) > 0 {
+				if bindErr := s.groupRepo.BindAccountsToGroup(ctx, groupID, addAccountIDs); bindErr != nil {
+					recordFail(groupID, group.Name, bindErr)
+					continue
+				}
+			}
+
+			if len(removeAccountIDs) > 0 {
+				if _, unbindErr := unbinder.UnbindAccountsFromGroup(ctx, groupID, removeAccountIDs); unbindErr != nil {
+					recordFail(groupID, group.Name, unbindErr)
+					continue
+				}
 			}
 		}
 
