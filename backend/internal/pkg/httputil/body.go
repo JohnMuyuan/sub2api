@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/usagetrace"
 	"github.com/Wei-Shaw/sub2api/internal/requestcapture"
 	"io"
 	"net/http"
@@ -99,7 +100,9 @@ func readRequestBodyWithBudget(req *http.Request, limits ...int64) (result reque
 	}
 	defer func() {
 		if resultErr == nil && req != nil {
-			requestcapture.FromContext(req.Context()).ClientRequest(result.data, req.Header.Get("Content-Type"), req.Header)
+			ct := req.Header.Get("Content-Type")
+			requestcapture.FromContext(req.Context()).ClientRequest(result.data, ct, req.Header)
+			usagetrace.FromContext(req.Context()).ObserveDecodedInbound(result.data, ct)
 		}
 	}()
 

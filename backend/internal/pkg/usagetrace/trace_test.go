@@ -131,3 +131,61 @@ func TestCollectorSSEChatStreamSummary(t *testing.T) {
 	require.Contains(t, string(rec.UpstreamResponse), `"stream":true`)
 	require.Contains(t, string(rec.UpstreamResponse), `"assembled_text":"Hi there!"`)
 }
+
+func TestCollectorDecodedInboundAndReplayableGetBodyForGrokResponses(t *testing.T) {
+	// Simulate compressed client inbound bytes on req.Body followed by decoded body callback,
+	// plus an upstream request whose Body is closed unread (as upstreamRequestCompressionTransport does).
+	rawCompressed := []byte{0x1f, 0x8b, 0x08, 0x00, 0xde, 0xad, 0xbe, 0xef}
+	decodedInbound := []byte(`{"model":"grok-4.5","stream":true,"input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"Explain quantum tunneling briefly"}]}]}`)
+	rewrittenInbound := []byte(`{"model":"rewritten-model","input":"should not overwrite original"}`)
+
+	inReq, err := http.NewRequest(http.MethodPost, "http://localhost/v1/responses", bytes.NewReader(rawCompressed))
+	require.NoError(t, err)
+	inReq.Header.Set("Content-Type", "application/json")
+	inReq.Header.Set("Content-Encoding", "gzip")
+
+	collector := NewCollector()
+	collector.ObserveInboundHTTP(inReq)
+	_, _ = io.ReadAll(inReq.Body)
+	_ = inReq.Body.Close()
+	collector.ObserveDecodedInbound(decodedInbound, "application/json")
+	collector.ObserveDecodedInbound(rewrittenInbound, "application/json")
+
+	upstreamJSON := []byte(`{"model":"grok-4.5","stream":true,"input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"Explain quantum tunneling briefly"}]}]}`)
+	upReq, err := http.NewRequest(http.MethodPost, "https://api.x.ai/v1/responses", bytes.NewReader(upstreamJSON))
+	require.NoError(t, err)
+	upReq.Header.Set("Content-Type", "application/json")
+	require.NotNil(t, upReq.GetBody)
+	observeResp := collector.ObserveUpstreamRequest(upReq)
+	// Deliberately close upReq.Body without reading it (mimics zstd compression transport).
+	_ = upReq.Body.Close()
+
+	ssePayload := strings.Join([]string{
+		`event: response.completed`,
+		`data: {"type":"response.completed","response":{"model":"grok-4.5","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Particles can pass through energy barriers."}]}],"usage":{"input_tokens":12,"output_tokens":9}}}`,
+		"",
+	}, "\n")
+	upResp := &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"text/event-stream; charset=utf-8"}},
+		Body:       io.NopCloser(strings.NewReader(ssePayload)),
+	}
+	observeResp(upResp, nil)
+	_, _ = io.ReadAll(upResp.Body)
+	_ = upResp.Body.Close()
+
+	rec := collector.BuildRecord(UsageLogMeta{
+		RequestID:       "req-grok-1",
+		APIKeyID:        7,
+		Model:           "grok-4.5",
+		UpstreamModel:   "grok-4.5",
+		InboundEndpoint: "/v1/responses",
+	})
+	require.NotNil(t, rec)
+	require.Equal(t, "Explain quantum tunneling briefly", rec.Prompt)
+	require.Equal(t, "Particles can pass through energy barriers.", rec.ResponseText)
+	require.Contains(t, string(rec.InboundPayload), `"grok-4.5"`)
+	require.NotContains(t, string(rec.InboundPayload), `"rewritten-model"`)
+	require.Contains(t, string(rec.UpstreamRequest), `"Explain quantum tunneling briefly"`)
+	require.Contains(t, string(rec.UpstreamResponse), `"input_tokens":12`)
+}

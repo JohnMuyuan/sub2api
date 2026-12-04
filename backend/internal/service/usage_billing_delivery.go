@@ -7,6 +7,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/usagetrace"
 )
 
 var ErrUsageBillingOutcomeUnknown = errors.New("usage billing outcome is unknown; durable state must be checked")
@@ -122,11 +123,17 @@ func applyDurableUsageBilling(ctx context.Context, repo DurableUsageBillingRepos
 			err = repo.StageUsageBilling(ctx, cmd, usage)
 		}
 		if err == nil {
+			recordUsageTraceFromLog(ctx, usage)
 			recovered, err = repo.ApplyStagedUsageBilling(ctx, key)
 		}
 	}
 	if err != nil {
 		return false, err
+	}
+	if recovered != nil && recovered.Settled {
+		recordUsageTraceFromLog(ctx, &recovered.Event.Usage)
+	} else {
+		recordUsageTraceFromLog(ctx, usage)
 	}
 	if target, ok := ctx.Value(probePenaltyResultKey{}).(*ForwardResult); ok && target != nil {
 		if recovered == nil || !recovered.Settled {
@@ -189,6 +196,28 @@ func applyDurableUsageBilling(ctx context.Context, repo DurableUsageBillingRepos
 		}
 	}
 	return recovered != nil && recovered.Result.Applied, nil
+}
+
+func recordUsageTraceFromLog(ctx context.Context, log *UsageLog) {
+	if log == nil {
+		return
+	}
+	meta := usagetrace.UsageLogMeta{
+		UsageLogID: log.ID,
+		RequestID:  log.RequestID,
+		APIKeyID:   log.APIKeyID,
+		UserID:     log.UserID,
+		AccountID:  log.AccountID,
+		Model:      log.Model,
+		CreatedAt:  log.CreatedAt,
+	}
+	if log.UpstreamModel != nil {
+		meta.UpstreamModel = *log.UpstreamModel
+	}
+	if log.InboundEndpoint != nil {
+		meta.InboundEndpoint = *log.InboundEndpoint
+	}
+	usagetrace.RecordUsageLog(ctx, meta)
 }
 
 // This provider deliberately shares the pool's shutdown/join boundary. It does

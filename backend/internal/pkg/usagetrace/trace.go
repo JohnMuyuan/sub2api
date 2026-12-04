@@ -129,12 +129,15 @@ func FromContext(ctx context.Context) *Collector {
 type Collector struct {
 	mu sync.Mutex
 
-	method            string
-	inboundEndpoint   string
-	inboundCT         string
-	inboundBuf        *boundedCaptureBuf
-	inboundStructured any
-	presetPrompt      string
+	method                  string
+	inboundEndpoint         string
+	inboundCT               string
+	inboundBuf              *boundedCaptureBuf
+	inboundDecoded          []byte
+	inboundDecodedTruncated bool
+	inboundDecodedSet       bool
+	inboundStructured       any
+	presetPrompt            string
 	presetRespText    string
 	presetMedia       []MediaAsset
 
@@ -177,6 +180,34 @@ func (c *Collector) ObserveInboundHTTP(req *http.Request) {
 		req.Body = &teeReadCloser{rc: req.Body, buf: buf}
 	}
 	c.mu.Unlock()
+}
+
+// ObserveDecodedInbound records the first decompressed client request body (e.g. from
+// httputil.ReadRequestBodyWithPrealloc) so gzip/zstd-encoded inbound payloads are stored
+// as readable JSON instead of raw compressed bytes. Subsequent middleware rewrites are ignored.
+func (c *Collector) ObserveDecodedInbound(data []byte, contentType string) {
+	if c == nil || len(data) == 0 {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.inboundDecodedSet {
+		return
+	}
+	if ct := strings.TrimSpace(contentType); ct != "" {
+		c.inboundCT = ct
+	}
+	limit := captureLimitForInbound(c.inboundEndpoint, c.inboundCT)
+	truncated := false
+	captured := data
+	if len(captured) > limit {
+		captured = captured[:limit]
+		truncated = true
+	}
+	c.inboundDecoded = append([]byte(nil), captured...)
+	c.inboundDecodedTruncated = truncated
+	c.inboundDecodedSet = true
+	c.inboundBuf = nil
 }
 
 // SetInboundStructured records a structured inbound payload directly (e.g. Admin Image Studio).
@@ -231,7 +262,20 @@ func (c *Collector) ObserveUpstreamRequest(req *http.Request) func(*http.Respons
 	var reqBuf *boundedCaptureBuf
 	if req.Body != nil {
 		reqBuf = newBoundedCaptureBuf(limit)
-		req.Body = &teeReadCloser{rc: req.Body, buf: reqBuf}
+		capturedFromGetBody := false
+		if req.GetBody != nil {
+			if src, err := req.GetBody(); err == nil && src != nil {
+				data, readErr := io.ReadAll(io.LimitReader(src, int64(limit)+1))
+				_ = src.Close()
+				if readErr == nil {
+					reqBuf.Write(data)
+					capturedFromGetBody = true
+				}
+			}
+		}
+		if !capturedFromGetBody {
+			req.Body = &teeReadCloser{rc: req.Body, buf: reqBuf}
+		}
 	}
 
 	c.mu.Lock()
@@ -304,7 +348,11 @@ func (c *Collector) BuildRecord(meta UsageLogMeta) *Record {
 	inboundCT := c.inboundCT
 	var inboundRaw []byte
 	var inboundTruncated bool
-	if c.inboundBuf != nil {
+	if c.inboundDecodedSet {
+		inboundRaw = c.inboundDecoded
+		inboundTruncated = c.inboundDecodedTruncated
+		c.inboundDecoded = nil
+	} else if c.inboundBuf != nil {
 		inboundRaw, inboundTruncated = c.inboundBuf.snapshotAndReset()
 	}
 	inboundStructured := c.inboundStructured
@@ -645,6 +693,19 @@ func (a *sseAccumulator) consumeLineLocked(line string) {
 
 	eventType, _ := obj["type"].(string)
 	switch eventType {
+	case "message_start":
+		if msg, ok := obj["message"].(map[string]any); ok {
+			if m, _ := msg["model"].(string); m != "" && a.model == "" {
+				a.model = m
+			}
+			if u, ok := msg["usage"]; ok && u != nil && a.usage == nil {
+				a.usage = u
+			}
+		}
+	case "message_delta":
+		if u, ok := obj["usage"]; ok && u != nil {
+			a.usage = u
+		}
 	case "response.output_text.delta":
 		if delta, _ := obj["delta"].(string); delta != "" {
 			a.appendTextLocked(delta)
@@ -655,7 +716,17 @@ func (a *sseAccumulator) consumeLineLocked(line string) {
 				a.appendTextLocked(txt)
 			}
 		}
-	case "response.completed", "response.failed", "response.incomplete", "message_stop", "error":
+	case "response.output_item.done":
+		if item, ok := obj["item"].(map[string]any); ok {
+			itemType, _ := item["type"].(string)
+			if strings.Contains(itemType, "image_generation") || item["result"] != nil || item["b64_json"] != nil {
+				var extracted []MediaAsset
+				sanitized := sanitizeValue(obj, &extracted, "output", 0)
+				a.appendMediaLocked(extracted)
+				a.finalEvent = sanitized
+			}
+		}
+	case "response.completed", "response.done", "response.failed", "response.incomplete", "message_stop", "error":
 		var extracted []MediaAsset
 		sanitized := sanitizeValue(obj, &extracted, "output", 0)
 		a.appendMediaLocked(extracted)
@@ -1082,6 +1153,14 @@ func extractPrompt(obj any) string {
 			}
 		}
 	}
+	if inst, _ := m["instructions"].(string); strings.TrimSpace(inst) != "" {
+		return strings.TrimSpace(inst)
+	}
+	if sys, ok := m["system"]; ok {
+		if txt := extractContentText(sys); txt != "" {
+			return txt
+		}
+	}
 	return ""
 }
 
@@ -1097,6 +1176,11 @@ func lastUserTextFromMessages(items []any) string {
 		}
 		if txt := extractContentText(mm["content"]); txt != "" {
 			return txt
+		}
+		for _, field := range []string{"text", "input_text"} {
+			if s, _ := mm[field].(string); strings.TrimSpace(s) != "" {
+				return strings.TrimSpace(s)
+			}
 		}
 	}
 	return ""
@@ -1115,6 +1199,11 @@ func extractResponseText(obj any) string {
 	}
 	if respObj, ok := m["response"].(map[string]any); ok {
 		if txt := extractResponseText(respObj); txt != "" {
+			return txt
+		}
+	}
+	if fe, ok := m["final_event"].(map[string]any); ok {
+		if txt := extractResponseText(fe); txt != "" {
 			return txt
 		}
 	}

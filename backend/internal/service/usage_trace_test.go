@@ -3,8 +3,11 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -133,4 +136,124 @@ func TestUsageTraceServicePersistSignAndStudioFallback(t *testing.T) {
 	studioPath, err := studioSvc.resolveSafeLocalPath(savedAsset.LocalKey)
 	require.NoError(t, err)
 	require.FileExists(t, studioPath)
+}
+
+type stubDurableBillingForTrace struct {
+	stagedUsage *UsageLog
+}
+
+func (s *stubDurableBillingForTrace) StageUsageBilling(_ context.Context, _ *UsageBillingCommand, usage *UsageLog) error {
+	cp := *usage
+	s.stagedUsage = &cp
+	return nil
+}
+
+func (s *stubDurableBillingForTrace) ApplyStagedUsageBilling(_ context.Context, _ UsageBillingEventKey) (*UsageBillingRecovery, error) {
+	return &UsageBillingRecovery{
+		Event:   UsageBillingEvent{Version: 1, Usage: *s.stagedUsage},
+		Result:  UsageBillingApplyResult{Applied: true},
+		Settled: true,
+	}, nil
+}
+
+func (s *stubDurableBillingForTrace) PendingUsageBilling(_ context.Context, _ int) ([]UsageBillingEventKey, error) {
+	return nil, nil
+}
+
+func (s *stubDurableBillingForTrace) AcknowledgeUsageBillingCache(_ context.Context, _ UsageBillingEventKey) error {
+	return nil
+}
+
+func TestApplyDurableUsageBillingRecordsGatewayTrace(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.Pricing.DataDir = t.TempDir()
+	cfg.JWT.Secret = "trace-durable-secret"
+
+	traceRepo := &stubUsageTraceRepo{}
+	usageRepo := &stubTraceUsageLogRepo{
+		logs: map[int64]*UsageLog{
+			42: {
+				ID:        42,
+				RequestID: "req-grok-chat-42",
+				APIKeyID:  9,
+				UserID:    3,
+				AccountID: 15,
+				Model:     "grok-4.5",
+				CreatedAt: time.Now(),
+			},
+		},
+	}
+	svc := NewUsageTraceService(traceRepo, usageRepo, nil, nil, cfg)
+	defer svc.Stop()
+
+	recordedCh := make(chan *usagetrace.Record, 2)
+	usagetrace.SetRecorder(func(rec *usagetrace.Record) {
+		svc.persistRecord(rec)
+		recordedCh <- rec
+	})
+	defer usagetrace.SetRecorder(nil)
+
+	collector := usagetrace.NewCollector()
+	inReq, err := http.NewRequest(http.MethodPost, "http://localhost/v1/chat/completions", strings.NewReader(`{"model":"grok-4.5","messages":[{"role":"user","content":"你好 Grok"}]}`))
+	require.NoError(t, err)
+	inReq.Header.Set("Content-Type", "application/json")
+	collector.ObserveInboundHTTP(inReq)
+	_, _ = io.ReadAll(inReq.Body)
+	_ = inReq.Body.Close()
+
+	upReq, err := http.NewRequest(http.MethodPost, "https://api.x.ai/v1/responses", strings.NewReader(`{"model":"grok-4.5","input":[{"role":"user","content":"你好 Grok"}]}`))
+	require.NoError(t, err)
+	upReq.Header.Set("Content-Type", "application/json")
+	observeResp := collector.ObserveUpstreamRequest(upReq)
+	_ = upReq.Body.Close()
+	upResp := &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"application/json"}},
+		Body:       io.NopCloser(strings.NewReader(`{"output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"你好！有什么我可以帮你的？"}]}]}`)),
+	}
+	observeResp(upResp, nil)
+	_, _ = io.ReadAll(upResp.Body)
+	_ = upResp.Body.Close()
+
+	reqCtx := usagetrace.WithCollector(context.Background(), collector)
+	upstreamModel := "grok-4.5"
+	inboundEndpoint := "/v1/chat/completions"
+	usage := &UsageLog{
+		RequestID:       "req-grok-chat-42",
+		APIKeyID:        9,
+		UserID:          3,
+		AccountID:       15,
+		Model:           "grok-4.5",
+		UpstreamModel:   &upstreamModel,
+		InboundEndpoint: &inboundEndpoint,
+		CreatedAt:       time.Now(),
+	}
+	cmd := &UsageBillingCommand{
+		RequestID: "req-grok-chat-42",
+		APIKeyID:  9,
+		UserID:    3,
+		AccountID: 15,
+	}
+	applied, err := applyDurableUsageBilling(reqCtx, &stubDurableBillingForTrace{}, cmd, usage, &postUsageBillingParams{
+		SimpleModeKeyRateLimitOnly: true,
+	}, &billingDeps{})
+	require.NoError(t, err)
+	require.True(t, applied)
+
+	select {
+	case rec := <-recordedCh:
+		require.Equal(t, "你好 Grok", rec.Prompt)
+		require.Equal(t, "你好！有什么我可以帮你的？", rec.ResponseText)
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected durable usage billing to record trace")
+	}
+
+	detail, err := svc.GetTraceForUsageLog(context.Background(), 42)
+	require.NoError(t, err)
+	require.True(t, detail.HasTrace)
+	require.Equal(t, "你好 Grok", detail.Prompt)
+	require.Equal(t, "你好！有什么我可以帮你的？", detail.ResponseText)
+	require.Contains(t, string(detail.InboundPayload), "你好 Grok")
+	require.Contains(t, string(detail.UpstreamRequest), "你好 Grok")
+	require.Equal(t, "https://api.x.ai/v1/responses", detail.Summary.UpstreamURL)
 }
