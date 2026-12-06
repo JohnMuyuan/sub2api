@@ -14,6 +14,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -22,6 +23,11 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_REPO = "JohnMuyuan/sub2api"
+INITIAL_SEMVER = "1.0.0"
+MIN_SEMVER_MAJOR = 1
+LEGACY_CALVER_MAJOR = 2000
+SEMVER_TAG_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)$")
+VALID_VERSION_RE = re.compile(r"^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$")
 
 
 def run(cmd: list[str], *, cwd: Path | None = None, env: dict[str, str] | None = None, capture: bool = False) -> str:
@@ -46,18 +52,38 @@ def sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
-def next_version(repo: str) -> str:
-    now = datetime.now(timezone.utc)
-    prefix = f"{now.year}.{now.month}."
-    raw = run(["gh", "release", "list", "--repo", repo, "--limit", "20", "--json", "tagName"], capture=True)
-    tags = [item.get("tagName", "") for item in json.loads(raw or "[]")]
-    max_seq = 0
+def next_semver(tags: list[str], bump: str = "patch") -> str:
+    if bump not in ("patch", "minor", "major"):
+        raise ValueError(f"Unsupported bump type: {bump}")
+    versions: list[tuple[int, int, int]] = []
     for tag in tags:
-        v = tag.lstrip("v")
-        parts = v.split(".")
-        if len(parts) == 3 and parts[2].isdigit():
-            max_seq = max(max_seq, int(parts[2]))
-    return f"{prefix}{max_seq + 1}"
+        match = SEMVER_TAG_RE.fullmatch(tag.strip())
+        if not match:
+            continue
+        major, minor, patch = (int(part) for part in match.groups())
+        if MIN_SEMVER_MAJOR <= major < LEGACY_CALVER_MAJOR:
+            versions.append((major, minor, patch))
+    if not versions:
+        return INITIAL_SEMVER
+    major, minor, patch = max(versions)
+    if bump == "major":
+        return f"{major + 1}.0.0"
+    if bump == "minor":
+        return f"{major}.{minor + 1}.0"
+    return f"{major}.{minor}.{patch + 1}"
+
+
+def validate_version(raw: str) -> str:
+    version = raw.strip().lstrip("v")
+    if not VALID_VERSION_RE.fullmatch(version):
+        raise ValueError(f"Invalid release version {raw!r}: expected X.Y.Z or X.Y.Z-suffix")
+    return version
+
+
+def next_version(repo: str, bump: str = "patch") -> str:
+    raw = run(["gh", "release", "list", "--repo", repo, "--limit", "50", "--json", "tagName"], capture=True)
+    tags = [item.get("tagName", "") for item in json.loads(raw or "[]")]
+    return next_semver(tags, bump=bump)
 
 
 def package_linux_archive(binary_path: Path, resources_dir: Path, output_tar_gz: Path) -> None:
@@ -120,13 +146,14 @@ def fetch_latest_reauth_archive(repo: str, dest_dir: Path, target_version: str) 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Build and publish a Sub2API custom release locally.")
     parser.add_argument("--repo", default=DEFAULT_REPO, help="Target GitHub repo (default: JohnMuyuan/sub2api)")
-    parser.add_argument("--version", default="", help="Release version without leading v (e.g. 2026.11.50). Auto-increments if omitted.")
+    parser.add_argument("--version", default="", help="Release version without leading v (e.g. 1.0.0). Auto-increments if omitted.")
+    parser.add_argument("--bump", choices=("patch", "minor", "major"), default="patch", help="SemVer segment to bump when --version is omitted (default: patch).")
     parser.add_argument("--reauth-archive", default="", help="Optional local path to sub2api-reauth_*_linux_amd64.tar.gz")
     parser.add_argument("--publish", action="store_true", help="Upload and publish the GitHub Release via gh")
     args = parser.parse_args()
 
     source_sha = run(["git", "rev-parse", "HEAD"], cwd=ROOT, capture=True)
-    version = args.version.strip().lstrip("v") or next_version(args.repo)
+    version = validate_version(args.version) if args.version.strip() else next_version(args.repo, bump=args.bump)
     build_date = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     tag = f"v{version}"
 
@@ -228,7 +255,7 @@ def main() -> int:
                 "--repo", args.repo,
                 "--target", source_sha,
                 "--draft",
-                "--title", f"Custom {version}",
+                "--title", f"v{version}",
                 "--notes-file", str(notes_path),
             ])
         run(["gh", "release", "edit", tag, "--notes-file", str(notes_path), "--repo", args.repo])
