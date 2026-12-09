@@ -11,6 +11,7 @@ import (
 	pkghttputil "github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ip"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/usagetrace"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
@@ -603,6 +604,8 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 				VideoResolution:      result.VideoResolution,
 				VideoDurationSeconds: result.VideoDurationSeconds,
 				OriginalModel:        clientRequestedModel(c, requestModel),
+				Prompt:               truncateVideoTracePrompt(requestInfo.Prompt, 4000),
+				ReferenceURLs:        collectVideoTraceReferenceURLs(requestInfo.InputImageURLs, 4),
 				// Wall-clock start for usage duration_ms: create accepted → first done discovery.
 				CreatedAt: videoCreateStartedAt,
 			}
@@ -791,6 +794,7 @@ func prepareGrokVideoCompletionBilling(
 	// mapped or service extraction already supplied a default model.
 	merged := *statusResult
 	if pending != nil {
+		attachPendingVideoTrace(ctx, pending)
 		merged.Model = firstNonEmptyString(pending.Model, pending.BillingModel, pending.OriginalModel, merged.Model)
 		merged.BillingModel = firstNonEmptyString(pending.BillingModel, pending.Model, pending.OriginalModel, merged.BillingModel)
 		if strings.TrimSpace(merged.UpstreamModel) == "" {
@@ -843,6 +847,69 @@ func firstNonEmptyString(values ...string) string {
 		}
 	}
 	return ""
+}
+
+func truncateVideoTracePrompt(prompt string, maxRunes int) string {
+	trimmed := strings.TrimSpace(prompt)
+	if trimmed == "" || maxRunes <= 0 {
+		return ""
+	}
+	runes := []rune(trimmed)
+	if len(runes) <= maxRunes {
+		return trimmed
+	}
+	return string(runes[:maxRunes])
+}
+
+func collectVideoTraceReferenceURLs(urls []string, limit int) []string {
+	if len(urls) == 0 || limit <= 0 {
+		return nil
+	}
+	var out []string
+	seen := make(map[string]struct{}, limit)
+	for _, raw := range urls {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" || len(trimmed) > 2048 {
+			continue
+		}
+		lower := strings.ToLower(trimmed)
+		if !strings.HasPrefix(lower, "https://") && !strings.HasPrefix(lower, "http://") {
+			continue
+		}
+		if _, dup := seen[trimmed]; dup {
+			continue
+		}
+		seen[trimmed] = struct{}{}
+		out = append(out, trimmed)
+		if len(out) >= limit {
+			break
+		}
+	}
+	return out
+}
+
+func attachPendingVideoTrace(ctx context.Context, pending *service.GrokVideoPendingBilling) {
+	if pending == nil {
+		return
+	}
+	collector := usagetrace.FromContext(ctx)
+	if collector == nil {
+		return
+	}
+	if strings.TrimSpace(pending.Prompt) != "" {
+		collector.SetPresetPrompt(pending.Prompt)
+	}
+	if len(pending.ReferenceURLs) > 0 {
+		refs := make([]usagetrace.MediaAsset, 0, len(pending.ReferenceURLs))
+		for _, refURL := range pending.ReferenceURLs {
+			refs = append(refs, usagetrace.MediaAsset{
+				Role:      "reference",
+				MimeType:  "image/*",
+				RemoteURL: refURL,
+			})
+		}
+		collector.AddPresetMedia(refs...)
+	}
 }
 
 func recordGrokMediaUsage(

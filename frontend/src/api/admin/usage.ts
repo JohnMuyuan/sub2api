@@ -218,6 +218,8 @@ export interface UsageTraceMediaAsset {
   local_key?: string
   remote_url?: string
   url?: string
+  proxy_url?: string
+  download_url?: string
 }
 
 export interface UsageTraceSummary {
@@ -239,6 +241,9 @@ export interface UsageTraceSummary {
   output_tokens: number
   image_count: number
   image_size?: string
+  video_count?: number
+  video_resolution?: string
+  video_duration_seconds?: number
   duration_ms: number
   total_cost: number
   actual_cost: number

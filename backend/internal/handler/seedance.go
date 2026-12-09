@@ -52,6 +52,7 @@ func prepareSeedanceCompletionBilling(ctx context.Context, h *OpenAIGatewayHandl
 	if err != nil || !claimed {
 		return nil
 	}
+	attachPendingVideoTrace(ctx, pending)
 	merged := *result
 	merged.Model = pending.Model
 	merged.BillingModel = firstNonEmptyString(pending.BillingModel, pending.Model)

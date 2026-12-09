@@ -218,3 +218,94 @@ func TestSanitizeDepthLimitRawTextAndURLSafety(t *testing.T) {
 	require.Equal(t, "http://[::1]:badport?[redacted]", SanitizeURL("http://[::1]:badport?key=leak-me"))
 	require.Equal(t, "[invalid-url-redacted]", SanitizeURL("http://[::1]:badport"))
 }
+
+func TestCollectorExtractsVideoURLsRedirectAndPresetPrompt(t *testing.T) {
+	// 1. Async /v1/videos status poll with direct video URL, thumbnail URL (must be ignored),
+	//    error docs URL (must be ignored), and preset create-time prompt/reference image.
+	inReq, err := http.NewRequest(http.MethodGet, "http://localhost/v1/videos/video_proxy_123", nil)
+	require.NoError(t, err)
+	collector := NewCollector()
+	collector.ObserveInboundHTTP(inReq)
+	collector.SetPresetPrompt("赛博朋克雨夜霓虹街道慢镜头")
+	collector.AddPresetMedia(MediaAsset{
+		Role:      "reference",
+		MimeType:  "image/png",
+		RemoteURL: "https://cdn.example.com/ref/first-frame.png",
+	})
+
+	upReq, err := http.NewRequest(http.MethodGet, "https://relay.example.com/v1/videos/vid_abc", nil)
+	require.NoError(t, err)
+	observeResp := collector.ObserveUpstreamRequest(upReq)
+	statusJSON := `{
+		"id": "vid_abc",
+		"object": "video",
+		"status": "completed",
+		"url": "https://cdn.example.com/media/final-clip.mp4?sig=keepme",
+		"video_url": "https://cdn.example.com/media/final-clip.mp4?sig=keepme",
+		"thumbnail_url": "https://cdn.example.com/media/thumb.jpg",
+		"metadata": {"status_url": "https://relay.example.com/v1/videos/vid_abc"}
+	}`
+	upResp := &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"application/json"}},
+		Body:       io.NopCloser(strings.NewReader(statusJSON)),
+	}
+	observeResp(upResp, nil)
+	_, _ = io.ReadAll(upResp.Body)
+	_ = upResp.Body.Close()
+
+	rec := collector.BuildRecord(UsageLogMeta{
+		UsageLogID:      701,
+		RequestID:       "video:video_proxy_123",
+		Model:           "sora-2",
+		InboundEndpoint: "/v1/videos",
+	})
+	require.NotNil(t, rec)
+	require.Equal(t, "赛博朋克雨夜霓虹街道慢镜头", rec.Prompt)
+	require.Len(t, rec.MediaAssets, 2)
+	require.Equal(t, "reference", rec.MediaAssets[0].Role)
+	require.Equal(t, "https://cdn.example.com/ref/first-frame.png", rec.MediaAssets[0].RemoteURL)
+	require.Equal(t, "output", rec.MediaAssets[1].Role)
+	require.Equal(t, "video/mp4", rec.MediaAssets[1].MimeType)
+	require.Equal(t, "https://cdn.example.com/media/final-clip.mp4?sig=keepme", rec.MediaAssets[1].RemoteURL)
+	require.Equal(t, "final-clip.mp4", rec.MediaAssets[1].Label)
+
+	// 2. 302 redirect on /v1/videos/:id/content with tiny HTML body preserves Location as video output.
+	redirCollector := NewCollector()
+	redirReq, err := http.NewRequest(http.MethodGet, "https://relay.example.com/v1/videos/vid_abc/content", nil)
+	require.NoError(t, err)
+	observeRedir := redirCollector.ObserveUpstreamRequest(redirReq)
+	redirResp := &http.Response{
+		StatusCode: http.StatusFound,
+		Header: http.Header{
+			"Content-Type": []string{"text/html"},
+			"Location":     []string{"https://storage.example.com/out/render.webm?token=abc"},
+		},
+		Body: io.NopCloser(strings.NewReader(`<a href="https://storage.example.com/out/render.webm?token=abc">Found</a>`)),
+	}
+	observeRedir(redirResp, nil)
+	_, _ = io.ReadAll(redirResp.Body)
+	_ = redirResp.Body.Close()
+
+	redirRec := redirCollector.BuildRecord(UsageLogMeta{
+		UsageLogID:      702,
+		RequestID:       "video:redir-1",
+		InboundEndpoint: "/v1/videos",
+	})
+	require.NotNil(t, redirRec)
+	require.Len(t, redirRec.MediaAssets, 1)
+	require.Equal(t, "video/webm", redirRec.MediaAssets[0].MimeType)
+	require.Equal(t, "https://storage.example.com/out/render.webm?token=abc", redirRec.MediaAssets[0].RemoteURL)
+
+	// 3. Chat relay returning HTML <video> or Markdown .mp4 link in response text.
+	extracted := ExtractRemoteMediaAssets(
+		"/v1/chat/completions",
+		"https://relay.example.com/v1/chat/completions",
+		nil,
+		"视频已生成：[点击下载](https://media.example.com/v/demo.mp4?exp=123)。",
+		nil,
+	)
+	require.Len(t, extracted, 1)
+	require.Equal(t, "video/mp4", extracted[0].MimeType)
+	require.Equal(t, "https://media.example.com/v/demo.mp4?exp=123", extracted[0].RemoteURL)
+}

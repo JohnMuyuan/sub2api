@@ -47,6 +47,7 @@ func prepareMiniMaxH3CompletionBilling(ctx context.Context, h *OpenAIGatewayHand
 	if err != nil || !claimed {
 		return nil
 	}
+	attachPendingVideoTrace(ctx, pending)
 	merged := *result
 	merged.Model, merged.BillingModel, merged.UpstreamModel = pending.Model, pending.BillingModel, pending.UpstreamModel
 	merged.RequestID, merged.ResponseID = service.StableGrokVideoBillingRequestID(taskID), taskID

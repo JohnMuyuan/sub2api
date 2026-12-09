@@ -2,7 +2,16 @@ package service
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -14,6 +23,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/usagetrace"
+	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
 	"github.com/google/uuid"
 )
 
@@ -54,11 +64,14 @@ type UsageTraceSummary struct {
 	UpstreamURL      string    `json:"upstream_url,omitempty"`
 	HTTPMethod       string    `json:"http_method,omitempty"`
 	UpstreamStatus   int       `json:"upstream_status,omitempty"`
-	InputTokens      int       `json:"input_tokens"`
-	OutputTokens     int       `json:"output_tokens"`
-	ImageCount       int       `json:"image_count"`
-	ImageSize        string    `json:"image_size,omitempty"`
-	DurationMs       int       `json:"duration_ms"`
+	InputTokens          int       `json:"input_tokens"`
+	OutputTokens         int       `json:"output_tokens"`
+	ImageCount           int       `json:"image_count"`
+	ImageSize            string    `json:"image_size,omitempty"`
+	VideoCount           int       `json:"video_count"`
+	VideoResolution      string    `json:"video_resolution,omitempty"`
+	VideoDurationSeconds int       `json:"video_duration_seconds,omitempty"`
+	DurationMs           int       `json:"duration_ms"`
 	TotalCost        float64   `json:"total_cost"`
 	ActualCost       float64   `json:"actual_cost"`
 	Stream           bool      `json:"stream"`
@@ -83,10 +96,13 @@ type UsageTraceService struct {
 	studioSvc  *AdminImageStudioService
 	cfg        *config.Config
 
-	queue       chan usageTraceQueueItem
-	queuedBytes atomic.Int64
-	stopCh      chan struct{}
-	stopOnce    sync.Once
+	queue           chan usageTraceQueueItem
+	queuedBytes     atomic.Int64
+	stopCh          chan struct{}
+	stopOnce        sync.Once
+	secretMu        sync.Mutex
+	ephemeralSecret []byte
+	mediaHTTPClient *http.Client
 }
 
 func NewUsageTraceService(
@@ -320,7 +336,21 @@ func (s *UsageTraceService) GetTraceForUsageLog(ctx context.Context, usageLogID 
 		if detail.Summary.UpstreamModel == "" {
 			detail.Summary.UpstreamModel = rec.UpstreamModel
 		}
-		detail.MediaAssets = s.signMediaAssets(rec.MediaAssets)
+		assets := append([]usagetrace.MediaAsset(nil), rec.MediaAssets...)
+		if len(rec.UpstreamResponse) > 0 || strings.TrimSpace(rec.ResponseText) != "" {
+			var upRespObj any
+			if len(rec.UpstreamResponse) > 0 {
+				_ = json.Unmarshal(rec.UpstreamResponse, &upRespObj)
+			}
+			assets = usagetrace.ExtractRemoteMediaAssets(
+				detail.Summary.InboundEndpoint,
+				detail.Summary.UpstreamURL,
+				upRespObj,
+				detail.ResponseText,
+				assets,
+			)
+		}
+		detail.MediaAssets = s.signMediaAssets(logEntry.ID, assets)
 		return detail, nil
 	}
 
@@ -366,7 +396,7 @@ func (s *UsageTraceService) GetTraceForUsageLog(ctx context.Context, usageLogID 
 						RemoteURL: a.RemoteURL,
 					})
 				}
-				detail.MediaAssets = s.signMediaAssets(media)
+				detail.MediaAssets = s.signMediaAssets(logEntry.ID, media)
 			}
 		}
 	}
@@ -374,21 +404,247 @@ func (s *UsageTraceService) GetTraceForUsageLog(ctx context.Context, usageLogID 
 	return detail, nil
 }
 
-func (s *UsageTraceService) signMediaAssets(items []usagetrace.MediaAsset) []usagetrace.MediaAsset {
+func (s *UsageTraceService) signMediaAssets(usageLogID int64, items []usagetrace.MediaAsset) []usagetrace.MediaAsset {
 	if len(items) == 0 {
 		return []usagetrace.MediaAsset{}
 	}
 	out := make([]usagetrace.MediaAsset, 0, len(items))
-	for _, item := range items {
+	for idx, item := range items {
 		item.Data = nil
 		if item.LocalKey != "" && s.studioSvc != nil {
 			item.URL = s.studioSvc.signAssetURL(item.LocalKey)
+			if item.URL != "" {
+				item.DownloadURL = item.URL + "&download=1"
+			}
 		} else if item.RemoteURL != "" {
 			item.URL = item.RemoteURL
+			if usageLogID > 0 {
+				item.ProxyURL = s.signTraceMediaURL(usageLogID, idx, item.RemoteURL, false)
+				item.DownloadURL = s.signTraceMediaURL(usageLogID, idx, item.RemoteURL, true)
+			}
 		}
 		out = append(out, item)
 	}
 	return out
+}
+
+func (s *UsageTraceService) traceSigningSecret() []byte {
+	if s.cfg != nil && strings.TrimSpace(s.cfg.JWT.Secret) != "" {
+		mac := hmac.New(sha256.New, []byte(strings.TrimSpace(s.cfg.JWT.Secret)))
+		_, _ = mac.Write([]byte("usage-trace-media-v1"))
+		return mac.Sum(nil)
+	}
+	s.secretMu.Lock()
+	defer s.secretMu.Unlock()
+	if len(s.ephemeralSecret) == 0 {
+		buf := make([]byte, 32)
+		_, _ = rand.Read(buf)
+		s.ephemeralSecret = buf
+	}
+	return s.ephemeralSecret
+}
+
+func traceMediaMAC(secret []byte, usageLogID int64, idx int, remoteURL string, exp int64) []byte {
+	urlHash := sha256.Sum256([]byte(strings.TrimSpace(remoteURL)))
+	mac := hmac.New(sha256.New, secret)
+	_, _ = fmt.Fprintf(mac, "trace-media|%d|%d|%s|%d", usageLogID, idx, hex.EncodeToString(urlHash[:]), exp)
+	return mac.Sum(nil)
+}
+
+func (s *UsageTraceService) signTraceMediaURL(usageLogID int64, idx int, remoteURL string, download bool) string {
+	remoteURL = strings.TrimSpace(remoteURL)
+	if usageLogID <= 0 || idx < 0 || remoteURL == "" {
+		return ""
+	}
+	exp := time.Now().UTC().Truncate(imageStudioAssetURLBucket).Add(imageStudioAssetURLTTL + imageStudioAssetURLBucket).Unix()
+	sig := hex.EncodeToString(traceMediaMAC(s.traceSigningSecret(), usageLogID, idx, remoteURL, exp))
+	q := url.Values{}
+	q.Set("usage_id", strconv.FormatInt(usageLogID, 10))
+	q.Set("idx", strconv.Itoa(idx))
+	q.Set("exp", strconv.FormatInt(exp, 10))
+	q.Set("sig", sig)
+	if download {
+		q.Set("download", "1")
+	}
+	return "/api/v1/usage-trace-media?" + q.Encode()
+}
+
+// ResolveTraceMediaProxy verifies a signed trace media URL and returns the DB-backed remote URL.
+func (s *UsageTraceService) ResolveTraceMediaProxy(ctx context.Context, usageLogID int64, idx int, exp int64, sig string) (string, string, string, error) {
+	if s == nil || usageLogID <= 0 || idx < 0 || exp < time.Now().Unix() || strings.TrimSpace(sig) == "" {
+		return "", "", "", ErrImageStudioAssetForbidden
+	}
+	provided, err := hex.DecodeString(strings.TrimSpace(sig))
+	if err != nil {
+		return "", "", "", ErrImageStudioAssetForbidden
+	}
+	detail, err := s.GetTraceForUsageLog(ctx, usageLogID)
+	if err != nil {
+		return "", "", "", err
+	}
+	if detail == nil || idx >= len(detail.MediaAssets) {
+		return "", "", "", ErrImageStudioAssetNotFound
+	}
+	asset := detail.MediaAssets[idx]
+	remoteURL := strings.TrimSpace(asset.RemoteURL)
+	if remoteURL == "" {
+		return "", "", "", ErrImageStudioAssetNotFound
+	}
+	expected := traceMediaMAC(s.traceSigningSecret(), usageLogID, idx, remoteURL, exp)
+	if !hmac.Equal(expected, provided) {
+		return "", "", "", ErrImageStudioAssetForbidden
+	}
+	if err := validateTraceProxyRemoteURL(remoteURL); err != nil {
+		return "", "", "", ErrImageStudioAssetForbidden
+	}
+	mimeType := strings.TrimSpace(asset.MimeType)
+	if mimeType == "" {
+		mimeType = "application/octet-stream"
+	}
+	filename := sanitizeTraceDownloadFilename(asset.Label, usageLogID, idx, mimeType)
+	return remoteURL, mimeType, filename, nil
+}
+
+// TraceMediaHTTPClient returns a shared SSRF-hardened HTTP client for proxying remote trace media.
+func (s *UsageTraceService) TraceMediaHTTPClient() *http.Client {
+	s.secretMu.Lock()
+	defer s.secretMu.Unlock()
+	if s.mediaHTTPClient != nil {
+		return s.mediaHTTPClient
+	}
+	s.mediaHTTPClient = newSSRFProtectedMediaHTTPClient()
+	return s.mediaHTTPClient
+}
+
+func validateTraceProxyRemoteURL(raw string) error {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return errors.New("empty remote url")
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil || parsed.User != nil {
+		return errors.New("invalid remote url")
+	}
+	if _, err := urlvalidator.ValidateHTTPURL(trimmed, true, urlvalidator.ValidationOptions{AllowPrivate: false}); err != nil {
+		return err
+	}
+	return nil
+}
+
+func isDisallowedProxyIP(ip net.IP) bool {
+	if ip == nil {
+		return true
+	}
+	if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified() {
+		return true
+	}
+	// Block RFC 6598 Carrier-Grade NAT (100.64.0.0/10) and metadata ranges.
+	if ip4 := ip.To4(); ip4 != nil {
+		if ip4[0] == 100 && ip4[1] >= 64 && ip4[1] <= 127 {
+			return true
+		}
+		if ip4[0] == 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func newSSRFProtectedMediaHTTPClient() *http.Client {
+	dialer := &net.Dialer{
+		Timeout:   15 * time.Second,
+		KeepAlive: 30 * time.Second,
+	}
+	transport := &http.Transport{
+		Proxy:                 nil,
+		ForceAttemptHTTP2:     true,
+		MaxIdleConns:          32,
+		IdleConnTimeout:       60 * time.Second,
+		TLSHandshakeTimeout:   15 * time.Second,
+		ResponseHeaderTimeout: 30 * time.Second,
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			host, port, err := net.SplitHostPort(addr)
+			if err != nil {
+				return nil, err
+			}
+			if urlvalidator.IsBlockedHost(host) {
+				return nil, fmt.Errorf("blocked media host: %s", host)
+			}
+			ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+			if err != nil || len(ips) == 0 {
+				return nil, fmt.Errorf("resolve media host %s: %w", host, err)
+			}
+			for _, ipAddr := range ips {
+				if isDisallowedProxyIP(ipAddr.IP) {
+					return nil, fmt.Errorf("disallowed media ip: %s", ipAddr.IP.String())
+				}
+			}
+			var lastErr error
+			for _, ipAddr := range ips {
+				conn, dialErr := dialer.DialContext(ctx, network, net.JoinHostPort(ipAddr.IP.String(), port))
+				if dialErr == nil {
+					return conn, nil
+				}
+				lastErr = dialErr
+			}
+			return nil, lastErr
+		},
+	}
+	return &http.Client{
+		Transport: transport,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 5 {
+				return errors.New("too many redirects")
+			}
+			if req.URL == nil || validateTraceProxyRemoteURL(req.URL.String()) != nil {
+				return errors.New("blocked redirect target")
+			}
+			return nil
+		},
+	}
+}
+
+func sanitizeTraceDownloadFilename(label string, usageLogID int64, idx int, mimeType string) string {
+	ext := traceExtForMime(mimeType)
+	clean := strings.TrimSpace(filepath.Base(label))
+	if clean != "" && clean != "." && clean != "/" && !strings.HasPrefix(clean, "#") && !strings.ContainsAny(clean, "\"\\\r\n/") && len(clean) <= 64 {
+		if strings.Contains(clean, ".") {
+			return clean
+		}
+		return clean + ext
+	}
+	prefix := "media"
+	if strings.HasPrefix(strings.ToLower(mimeType), "video/") {
+		prefix = "video"
+	} else if strings.HasPrefix(strings.ToLower(mimeType), "image/") {
+		prefix = "image"
+	}
+	return fmt.Sprintf("%s-%d-%d%s", prefix, usageLogID, idx+1, ext)
+}
+
+func traceExtForMime(mimeType string) string {
+	switch strings.ToLower(strings.TrimSpace(strings.Split(mimeType, ";")[0])) {
+	case "video/mp4":
+		return ".mp4"
+	case "video/webm":
+		return ".webm"
+	case "video/quicktime":
+		return ".mov"
+	case "video/x-m4v":
+		return ".m4v"
+	case "video/ogg":
+		return ".ogv"
+	case "image/png":
+		return ".png"
+	case "image/jpeg":
+		return ".jpg"
+	case "image/webp":
+		return ".webp"
+	case "image/gif":
+		return ".gif"
+	default:
+		return ".bin"
+	}
 }
 
 func buildUsageTraceSummary(logEntry *UsageLog) UsageTraceSummary {
@@ -403,6 +659,7 @@ func buildUsageTraceSummary(logEntry *UsageLog) UsageTraceSummary {
 		InputTokens:    logEntry.InputTokens,
 		OutputTokens:   logEntry.OutputTokens,
 		ImageCount:     logEntry.ImageCount,
+		VideoCount:     logEntry.VideoCount,
 		TotalCost:      logEntry.TotalCost,
 		ActualCost:     logEntry.ActualCost,
 		Stream:         logEntry.Stream,
@@ -422,6 +679,12 @@ func buildUsageTraceSummary(logEntry *UsageLog) UsageTraceSummary {
 	}
 	if logEntry.ImageSize != nil {
 		summary.ImageSize = *logEntry.ImageSize
+	}
+	if logEntry.VideoResolution != nil {
+		summary.VideoResolution = *logEntry.VideoResolution
+	}
+	if logEntry.VideoDurationSeconds != nil {
+		summary.VideoDurationSeconds = *logEntry.VideoDurationSeconds
 	}
 	if logEntry.DurationMs != nil {
 		summary.DurationMs = *logEntry.DurationMs

@@ -104,4 +104,116 @@ describe('UsageTraceModal', () => {
     expect(copyMock).toHaveBeenCalledTimes(1)
     expect(copyMock.mock.calls[0][0]).toContain('"input_fidelity": "high"')
   })
+
+  it('renders inline video player, download/copy/open actions, and proxy fallback for /v1/videos traces', async () => {
+    vi.mocked(adminUsageAPI.getTrace).mockResolvedValueOnce({
+      summary: {
+        id: 602,
+        request_id: 'video:video_proxy_602',
+        user_id: 1,
+        api_key_id: 10,
+        account_id: 99,
+        model: 'sora-2',
+        requested_model: 'sora-2',
+        upstream_model: 'sora-2',
+        inbound_endpoint: '/v1/videos',
+        upstream_url: 'https://video-relay.example.com/v1/videos/task-602',
+        http_method: 'GET',
+        upstream_status: 200,
+        input_tokens: 0,
+        output_tokens: 0,
+        image_count: 0,
+        video_count: 1,
+        video_resolution: '720p',
+        video_duration_seconds: 8,
+        duration_ms: 48200,
+        total_cost: 0.4,
+        actual_cost: 0.4,
+        stream: false,
+        created_at: '2026-12-09T00:00:00Z'
+      },
+      has_trace: true,
+      prompt: '海边日落无人机航拍镜头',
+      response_text: '',
+      inbound_payload: {},
+      upstream_request: {},
+      upstream_response: {
+        id: 'task-602',
+        status: 'completed',
+        video_url: 'https://cdn.example.com/renders/sunset.mp4?sig=abc'
+      },
+      media_assets: [
+        {
+          role: 'output',
+          label: 'sunset.mp4',
+          mime_type: 'video/mp4',
+          size_bytes: 0,
+          remote_url: 'https://cdn.example.com/renders/sunset.mp4?sig=abc',
+          url: 'https://cdn.example.com/renders/sunset.mp4?sig=abc',
+          proxy_url: '/api/v1/usage-trace-media?usage_id=602&idx=0&exp=9999999999&sig=ok',
+          download_url: '/api/v1/usage-trace-media?usage_id=602&idx=0&exp=9999999999&sig=ok&download=1'
+        }
+      ]
+    })
+
+    const i18n = createI18n({
+      legacy: false,
+      locale: 'zh',
+      messages: { zh: { ...zhCommon, admin: zhAdmin } },
+      missingWarn: false,
+      fallbackWarn: false
+    })
+
+    const wrapper = mount(UsageTraceModal, {
+      props: { show: true, usageId: 602 },
+      global: {
+        plugins: [i18n],
+        stubs: {
+          BaseDialog: { template: '<div><slot /></div>' },
+          Icon: true
+        }
+      }
+    })
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('1 个视频 (720p · 8s)')
+    expect(wrapper.text()).toContain('海边日落无人机航拍镜头')
+
+    const video = wrapper.get('video')
+    expect(video.attributes('src')).toBe('https://cdn.example.com/renders/sunset.mp4?sig=abc')
+    expect(video.attributes('width')).toBe('640')
+    expect(video.attributes('height')).toBe('360')
+    expect(video.attributes('loading')).toBe('lazy')
+    expect(video.attributes('preload')).toBe('metadata')
+    expect(video.attributes('referrerpolicy')).toBe('no-referrer')
+
+    const downloadLink = wrapper.findAll('a').find((a) => a.text().includes('下载'))
+    expect(downloadLink?.attributes('href')).toContain('/api/v1/usage-trace-media?')
+    expect(downloadLink?.attributes('href')).toContain('download=1')
+
+    const openLink = wrapper.findAll('a').find((a) => a.text().includes('新窗口打开'))
+    expect(openLink?.attributes('href')).toBe('https://cdn.example.com/renders/sunset.mp4?sig=abc')
+
+    const copyLinkBtn = wrapper.findAll('button').find((b) => b.text().includes('复制链接'))
+    expect(copyLinkBtn).toBeTruthy()
+    await copyLinkBtn!.trigger('click')
+    await flushPromises()
+    expect(copyMock).toHaveBeenCalledWith('https://cdn.example.com/renders/sunset.mp4?sig=abc', expect.any(String))
+
+    // First playback error falls back to server-signed proxy_url.
+    await video.trigger('error')
+    await flushPromises()
+    expect(wrapper.get('video').attributes('src')).toBe('/api/v1/usage-trace-media?usage_id=602&idx=0&exp=9999999999&sig=ok')
+
+    // Second playback error shows failure fallback with retry button.
+    await wrapper.get('video').trigger('error')
+    await flushPromises()
+    expect(wrapper.find('video').exists()).toBe(false)
+    expect(wrapper.text()).toContain('视频预览加载失败')
+    const retryBtn = wrapper.findAll('button').find((b) => b.text().includes('重试加载'))
+    expect(retryBtn).toBeTruthy()
+    await retryBtn!.trigger('click')
+    await flushPromises()
+    expect(wrapper.get('video').attributes('src')).toBe('https://cdn.example.com/renders/sunset.mp4?sig=abc')
+  })
 })

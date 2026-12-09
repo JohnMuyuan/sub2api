@@ -284,7 +284,7 @@ func (h *ImageStudioHandler) ServeAsset(c *gin.Context) {
 		return
 	}
 	cacheControl := "private, max-age=3600"
-	if c.Query("download") != "1" {
+	if c.Query("download") != "1" && strings.HasPrefix(strings.ToLower(mimeType), "image/") {
 		if thumb := strings.TrimSpace(c.Query("thumb")); thumb != "" {
 			if thumbPath, thumbMime := h.svc.ResolveAssetThumbnail(c.Query("key"), fullPath, thumb); thumbMime != "" {
 				fullPath = thumbPath

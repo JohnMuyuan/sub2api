@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -34,20 +35,24 @@ var (
 	rawBearerSecretRE = regexp.MustCompile(`(?i)\b(bearer\s+)[a-z0-9._\-+/=]{8,}`)
 	rawAPIKeyPrefixRE = regexp.MustCompile(`\b(sk-[a-zA-Z0-9_\-]{12,})`)
 	rawJSONSecretRE   = regexp.MustCompile(`(?i)("(?:authorization|proxy-authorization|api[_-]?key|x-api-key|x-goog-api-key|x-auth-token|access_token|refresh_token|id_token|session_token|client_secret|private_key|password|passwd|secret|cookie|set-cookie)"\s*:\s*")([^"]*)(")`)
+	htmlVideoSrcRE    = regexp.MustCompile(`(?i)<(?:video|source)\b[^>]*\bsrc\s*=\s*["'](https?://[^"'\s<>]+)["']`)
+	httpURLRE         = regexp.MustCompile(`https?://[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]+`)
 )
 
 type contextKey struct{}
 
-// MediaAsset describes a reference or generated image linked to a request trace.
+// MediaAsset describes a reference or generated image/video linked to a request trace.
 type MediaAsset struct {
-	Role      string `json:"role"` // "reference" or "output"
-	Label     string `json:"label,omitempty"`
-	MimeType  string `json:"mime_type"`
-	SizeBytes int64  `json:"size_bytes"`
-	LocalKey  string `json:"local_key,omitempty"`
-	RemoteURL string `json:"remote_url,omitempty"`
-	URL       string `json:"url,omitempty"`
-	Data      []byte `json:"-"`
+	Role        string `json:"role"` // "reference" or "output"
+	Label       string `json:"label,omitempty"`
+	MimeType    string `json:"mime_type"`
+	SizeBytes   int64  `json:"size_bytes"`
+	LocalKey    string `json:"local_key,omitempty"`
+	RemoteURL   string `json:"remote_url,omitempty"`
+	URL         string `json:"url,omitempty"`
+	ProxyURL    string `json:"proxy_url,omitempty"`
+	DownloadURL string `json:"download_url,omitempty"`
+	Data        []byte `json:"-"`
 }
 
 // UsageLogMeta carries the immutable identifiers copied when a usage_log row is persisted.
@@ -315,6 +320,33 @@ func (c *Collector) SetStudioOutcome(responseText string, refs, outputs []MediaA
 	c.mu.Unlock()
 }
 
+// SetPresetPrompt sets a fallback prompt when the billed HTTP request itself carries no body
+// (for example, async video completion polling).
+func (c *Collector) SetPresetPrompt(prompt string) {
+	if c == nil {
+		return
+	}
+	trimmed := strings.TrimSpace(prompt)
+	if trimmed == "" {
+		return
+	}
+	c.mu.Lock()
+	if c.presetPrompt == "" {
+		c.presetPrompt = trimmed
+	}
+	c.mu.Unlock()
+}
+
+// AddPresetMedia appends pre-resolved media assets (e.g. async video create-time reference URLs).
+func (c *Collector) AddPresetMedia(items ...MediaAsset) {
+	if c == nil || len(items) == 0 {
+		return
+	}
+	c.mu.Lock()
+	c.presetMedia = append(c.presetMedia, items...)
+	c.mu.Unlock()
+}
+
 // ObserveUpstreamRequest wraps req.Body and returns a callback to attach to the decompressed response.
 func (c *Collector) ObserveUpstreamRequest(req *http.Request) func(*http.Response, error) {
 	if c == nil || req == nil {
@@ -376,7 +408,7 @@ func (c *Collector) ObserveUpstreamRequest(req *http.Request) func(*http.Respons
 		c.upstreamStatus = resp.StatusCode
 		respCT := strings.TrimSpace(resp.Header.Get("Content-Type"))
 		c.upstreamRespCT = respCT
-		c.upstreamRespHdr = pickSafeHeaders(resp.Header)
+		c.upstreamRespHdr = pickSafeHeaders(resp.Header, resp.StatusCode)
 		if resp.Body == nil {
 			return
 		}
@@ -490,6 +522,13 @@ func (c *Collector) BuildRecord(meta UsageLogMeta) *Record {
 	} else if len(upstreamRespRaw) > 0 {
 		var outAssets []MediaAsset
 		upstreamRespObj, outAssets = parseAndSanitizeBody(upstreamRespCT, upstreamRespRaw, upstreamRespTruncated, "output", !hasPresetOutputs)
+		if loc := upstreamRespHdr["location"]; loc != "" {
+			if m, ok := upstreamRespObj.(map[string]any); ok {
+				if _, exists := m["location"]; !exists {
+					m["location"] = loc
+				}
+			}
+		}
 		media = append(media, outAssets...)
 	} else if upstreamErr != "" || upstreamStatus > 0 {
 		m := map[string]any{}
@@ -519,6 +558,9 @@ func (c *Collector) BuildRecord(meta UsageLogMeta) *Record {
 	}
 	if respText == "" {
 		respText = extractResponseText(upstreamRespObj)
+	}
+	if !hasPresetOutputs {
+		media = ExtractRemoteMediaAssets(inboundEndpoint, upstreamURL, upstreamRespObj, respText, media)
 	}
 
 	createdAt := meta.CreatedAt
@@ -602,7 +644,7 @@ func SanitizeURL(raw string) string {
 	return u.String()
 }
 
-func pickSafeHeaders(h http.Header) map[string]string {
+func pickSafeHeaders(h http.Header, statusCode int) map[string]string {
 	if len(h) == 0 {
 		return nil
 	}
@@ -610,6 +652,11 @@ func pickSafeHeaders(h http.Header) map[string]string {
 	for _, key := range []string{"Content-Type", "X-Request-Id", "Openai-Request-Id", "Request-Id", "X-Amzn-Requestid"} {
 		if v := strings.TrimSpace(h.Get(key)); v != "" {
 			out[strings.ToLower(key)] = v
+		}
+	}
+	if statusCode >= 300 && statusCode < 400 {
+		if loc := strings.TrimSpace(h.Get("Location")); isSafeHTTPMediaURL(loc) {
+			out["location"] = loc
 		}
 	}
 	if len(out) == 0 {
@@ -1522,4 +1569,350 @@ func truncateBytesUTF8(s string, maxBytes int) string {
 		n--
 	}
 	return s[:n]
+}
+
+// ExtractRemoteMediaAssets scans upstream response JSON and response text for remote video
+// output URLs and appends deduplicated MediaAssets without mutating existing entries.
+func ExtractRemoteMediaAssets(inboundEndpoint, upstreamURL string, upstreamResp any, responseText string, existing []MediaAsset) []MediaAsset {
+	out := append([]MediaAsset(nil), existing...)
+	seen := make(map[string]struct{}, len(out))
+	outputCount := 0
+	for _, a := range out {
+		if u := strings.TrimSpace(a.RemoteURL); u != "" {
+			seen[u] = struct{}{}
+		}
+		if u := strings.TrimSpace(a.URL); u != "" {
+			seen[u] = struct{}{}
+		}
+		if a.Role == "output" {
+			outputCount++
+		}
+	}
+	if outputCount >= maxMediaAssetsPerRole {
+		return out
+	}
+
+	isVideoCtx := isVideoEndpointOrPayload(inboundEndpoint, upstreamURL, upstreamResp)
+	var directCandidates []remoteMediaCandidate
+	var fallbackCandidates []remoteMediaCandidate
+
+	addCandidate := func(rawURL, mimeType, label string, preferred bool) {
+		cleaned := cleanExtractedHTTPURL(rawURL)
+		if !isSafeHTTPMediaURL(cleaned) {
+			return
+		}
+		if isImageURLExtension(cleaned) {
+			return
+		}
+		if mimeType == "" {
+			mimeType = inferVideoMimeFromURL(cleaned)
+		}
+		if label == "" {
+			label = filenameLabelFromURL(cleaned)
+		}
+		cand := remoteMediaCandidate{url: cleaned, mimeType: mimeType, label: label}
+		if preferred && !looksLikeRelayContentPath(cleaned) {
+			directCandidates = append(directCandidates, cand)
+		} else {
+			fallbackCandidates = append(fallbackCandidates, cand)
+		}
+	}
+
+	if upstreamResp != nil {
+		collectVideoURLsFromValue(upstreamResp, "", false, isVideoCtx, 0, addCandidate)
+	}
+	if strings.TrimSpace(responseText) != "" {
+		collectVideoURLsFromText(responseText, addCandidate)
+	}
+
+	appendCandidates := func(list []remoteMediaCandidate) {
+		for _, cand := range list {
+			if outputCount >= maxMediaAssetsPerRole {
+				return
+			}
+			if _, exists := seen[cand.url]; exists {
+				continue
+			}
+			seen[cand.url] = struct{}{}
+			outputCount++
+			out = append(out, MediaAsset{
+				Role:      "output",
+				Label:     cand.label,
+				MimeType:  cand.mimeType,
+				RemoteURL: cand.url,
+			})
+		}
+	}
+
+	appendCandidates(directCandidates)
+	if outputCount == 0 || len(directCandidates) == 0 {
+		appendCandidates(fallbackCandidates)
+	} else {
+		// Also include non-relay fallback video URLs (e.g. explicit .mp4 found in text).
+		var nonRelay []remoteMediaCandidate
+		for _, cand := range fallbackCandidates {
+			if !looksLikeRelayContentPath(cand.url) {
+				nonRelay = append(nonRelay, cand)
+			}
+		}
+		appendCandidates(nonRelay)
+	}
+	return out
+}
+
+type remoteMediaCandidate struct {
+	url      string
+	mimeType string
+	label    string
+}
+
+func isVideoEndpointOrPayload(inboundEndpoint, upstreamURL string, upstreamResp any) bool {
+	combined := strings.ToLower(inboundEndpoint + " " + upstreamURL)
+	if strings.Contains(combined, "/video") || strings.Contains(combined, "/contents/generations/tasks") || strings.Contains(combined, "video-generation") {
+		return true
+	}
+	m, ok := upstreamResp.(map[string]any)
+	if !ok {
+		return false
+	}
+	if obj, _ := m["object"].(string); strings.EqualFold(strings.TrimSpace(obj), "video") {
+		return true
+	}
+	for _, key := range []string{"video", "videos", "video_url", "video_uri", "videourl"} {
+		if _, exists := m[key]; exists {
+			return true
+		}
+	}
+	return false
+}
+
+func collectVideoURLsFromValue(v any, parentKey string, inVideoNode, isVideoCtx bool, depth int, add func(rawURL, mimeType, label string, preferred bool)) {
+	if v == nil || depth > 16 {
+		return
+	}
+	switch x := v.(type) {
+	case map[string]any:
+		objType, _ := x["type"].(string)
+		objKind, _ := x["object"].(string)
+		mimeHint, _ := x["mime_type"].(string)
+		if mimeHint == "" {
+			mimeHint, _ = x["mimeType"].(string)
+		}
+		if mimeHint == "" {
+			mimeHint, _ = x["content_type"].(string)
+		}
+		nodeIsVideo := inVideoNode ||
+			strings.Contains(strings.ToLower(objType), "video") ||
+			strings.EqualFold(strings.TrimSpace(objKind), "video") ||
+			strings.HasPrefix(strings.ToLower(strings.TrimSpace(mimeHint)), "video/")
+
+		keys := make([]string, 0, len(x))
+		for k := range x {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			val := x[k]
+			lk := strings.ToLower(strings.TrimSpace(k))
+			if lk == "error" || lk == "errors" || isNonVideoURLKey(lk) {
+				continue
+			}
+			childVideoNode := nodeIsVideo || lk == "video" || lk == "videos"
+			if s, ok := val.(string); ok {
+				trimmed := strings.TrimSpace(s)
+				if trimmed == "" {
+					continue
+				}
+				switch {
+				case isExplicitVideoURLKey(lk):
+					add(trimmed, normalizeVideoMimeHint(mimeHint, trimmed), "", true)
+				case lk == "source_url" && childVideoNode:
+					add(trimmed, normalizeVideoMimeHint(mimeHint, trimmed), "", true)
+				case isGenericMediaURLKey(lk) && (childVideoNode || (isVideoCtx && isVideoResultContainerKey(parentKey))):
+					if !looksLikeVideoTaskStatusURL(trimmed) {
+						add(trimmed, normalizeVideoMimeHint(mimeHint, trimmed), "", childVideoNode || hasVideoURLExtension(trimmed) || lk == "location")
+					}
+				default:
+					collectVideoURLsFromText(trimmed, add)
+				}
+				continue
+			}
+			collectVideoURLsFromValue(val, lk, childVideoNode, isVideoCtx, depth+1, add)
+		}
+	case []any:
+		limit := len(x)
+		if limit > 100 {
+			limit = 100
+		}
+		for i := 0; i < limit; i++ {
+			collectVideoURLsFromValue(x[i], parentKey, inVideoNode, isVideoCtx, depth+1, add)
+		}
+	case string:
+		collectVideoURLsFromText(x, add)
+	}
+}
+
+func collectVideoURLsFromText(text string, add func(rawURL, mimeType, label string, preferred bool)) {
+	if !strings.Contains(text, "http://") && !strings.Contains(text, "https://") {
+		return
+	}
+	for _, match := range htmlVideoSrcRE.FindAllStringSubmatch(text, 8) {
+		if len(match) >= 2 {
+			add(match[1], inferVideoMimeFromURL(match[1]), "", true)
+		}
+	}
+	for _, raw := range httpURLRE.FindAllString(text, 16) {
+		cleaned := cleanExtractedHTTPURL(raw)
+		if hasVideoURLExtension(cleaned) {
+			add(cleaned, inferVideoMimeFromURL(cleaned), "", true)
+		}
+	}
+}
+
+func isExplicitVideoURLKey(lk string) bool {
+	switch lk {
+	case "video_url", "video_uri", "videourl", "video_download_url", "mp4_url", "play_url":
+		return true
+	default:
+		return false
+	}
+}
+
+func isGenericMediaURLKey(lk string) bool {
+	switch lk {
+	case "url", "download_url", "result_url", "file_url", "media_url", "content_url", "output_url", "uri", "location":
+		return true
+	default:
+		return false
+	}
+}
+
+func isVideoResultContainerKey(parentKey string) bool {
+	switch parentKey {
+	case "", "video", "videos", "metadata", "output", "outputs", "content", "result", "results", "data", "files", "generations", "task_result", "headers":
+		return true
+	default:
+		return false
+	}
+}
+
+func isNonVideoURLKey(lk string) bool {
+	switch lk {
+	case "thumbnail_url", "thumb_url", "cover_url", "poster_url", "preview_image_url",
+		"image_url", "first_frame_url", "last_frame_url", "avatar_url", "icon_url",
+		"webhook_url", "callback_url", "status_url", "docs_url", "help_url":
+		return true
+	default:
+		return strings.Contains(lk, "thumbnail") || strings.Contains(lk, "poster") || strings.Contains(lk, "cover")
+	}
+}
+
+func cleanExtractedHTTPURL(raw string) string {
+	s := strings.TrimSpace(raw)
+	for len(s) > 0 {
+		last := s[len(s)-1]
+		if last == ')' || last == ']' || last == '>' || last == '"' || last == '\'' || last == ',' || last == ';' || last == '.' {
+			s = s[:len(s)-1]
+			continue
+		}
+		break
+	}
+	return s
+}
+
+func isSafeHTTPMediaURL(raw string) bool {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || strings.Contains(trimmed, "[redacted]") {
+		return false
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || u.Hostname() == "" || u.User != nil {
+		return false
+	}
+	scheme := strings.ToLower(u.Scheme)
+	return scheme == "https" || scheme == "http"
+}
+
+func urlPathLower(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return ""
+	}
+	return strings.ToLower(u.Path)
+}
+
+func hasVideoURLExtension(raw string) bool {
+	p := urlPathLower(raw)
+	for _, ext := range []string{".mp4", ".webm", ".mov", ".m4v", ".ogv"} {
+		if strings.HasSuffix(p, ext) {
+			return true
+		}
+	}
+	return false
+}
+
+func isImageURLExtension(raw string) bool {
+	p := urlPathLower(raw)
+	for _, ext := range []string{".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg", ".avif", ".bmp", ".ico"} {
+		if strings.HasSuffix(p, ext) {
+			return true
+		}
+	}
+	return false
+}
+
+func looksLikeRelayContentPath(raw string) bool {
+	p := urlPathLower(raw)
+	return strings.Contains(p, "/videos/") && strings.HasSuffix(p, "/content")
+}
+
+func looksLikeVideoTaskStatusURL(raw string) bool {
+	if hasVideoURLExtension(raw) || looksLikeRelayContentPath(raw) {
+		return false
+	}
+	p := strings.TrimRight(urlPathLower(raw), "/")
+	if idx := strings.LastIndex(p, "/videos/"); idx >= 0 {
+		rest := p[idx+len("/videos/"):]
+		return rest != "" && !strings.Contains(rest, "/")
+	}
+	return false
+}
+
+func normalizeVideoMimeHint(hint, rawURL string) string {
+	h := strings.ToLower(strings.TrimSpace(strings.Split(hint, ";")[0]))
+	if strings.HasPrefix(h, "video/") {
+		return h
+	}
+	return inferVideoMimeFromURL(rawURL)
+}
+
+func inferVideoMimeFromURL(rawURL string) string {
+	p := urlPathLower(rawURL)
+	switch {
+	case strings.HasSuffix(p, ".webm"):
+		return "video/webm"
+	case strings.HasSuffix(p, ".mov"):
+		return "video/quicktime"
+	case strings.HasSuffix(p, ".m4v"):
+		return "video/x-m4v"
+	case strings.HasSuffix(p, ".ogv"):
+		return "video/ogg"
+	default:
+		return "video/mp4"
+	}
+}
+
+func filenameLabelFromURL(rawURL string) string {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return ""
+	}
+	p := strings.TrimRight(u.Path, "/")
+	if idx := strings.LastIndexByte(p, '/'); idx >= 0 {
+		name := strings.TrimSpace(p[idx+1:])
+		if hasVideoURLExtension("https://x/" + name) && len(name) <= 48 {
+			return name
+		}
+	}
+	return ""
 }

@@ -2,6 +2,9 @@ package admin
 
 import (
 	"context"
+	"fmt"
+	"io"
+	"mime"
 	"net/http"
 	"strconv"
 	"strings"
@@ -73,6 +76,102 @@ func (h *UsageHandler) GetTrace(c *gin.Context) {
 		return
 	}
 	response.Success(c, detail)
+}
+
+// ServeTraceMedia streams or downloads a signed remote media asset referenced by a usage trace.
+// GET /api/v1/usage-trace-media?usage_id=...&idx=...&exp=...&sig=...[&download=1]
+func (h *UsageHandler) ServeTraceMedia(c *gin.Context) {
+	if h.traceService == nil {
+		response.NotFound(c, "Usage trace service is unavailable")
+		return
+	}
+	usageID, err := strconv.ParseInt(strings.TrimSpace(c.Query("usage_id")), 10, 64)
+	if err != nil || usageID <= 0 {
+		response.ErrorFrom(c, service.ErrImageStudioAssetForbidden)
+		return
+	}
+	idx, err := strconv.Atoi(strings.TrimSpace(c.Query("idx")))
+	if err != nil || idx < 0 {
+		response.ErrorFrom(c, service.ErrImageStudioAssetForbidden)
+		return
+	}
+	exp, err := strconv.ParseInt(strings.TrimSpace(c.Query("exp")), 10, 64)
+	if err != nil {
+		response.ErrorFrom(c, service.ErrImageStudioAssetForbidden)
+		return
+	}
+	remoteURL, fallbackMime, filename, err := h.traceService.ResolveTraceMediaProxy(
+		c.Request.Context(),
+		usageID,
+		idx,
+		exp,
+		c.Query("sig"),
+	)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+
+	req, err := http.NewRequestWithContext(c.Request.Context(), http.MethodGet, remoteURL, nil)
+	if err != nil {
+		response.Error(c, http.StatusBadGateway, "Invalid upstream media URL")
+		return
+	}
+	req.Header.Set("Accept", "*/*")
+	if rng := strings.TrimSpace(c.GetHeader("Range")); rng != "" {
+		req.Header.Set("Range", rng)
+	}
+	if ifRange := strings.TrimSpace(c.GetHeader("If-Range")); ifRange != "" {
+		req.Header.Set("If-Range", ifRange)
+	}
+
+	resp, err := h.traceService.TraceMediaHTTPClient().Do(req)
+	if err != nil {
+		response.Error(c, http.StatusBadGateway, "Failed to fetch upstream trace media")
+		return
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent {
+		status := http.StatusBadGateway
+		if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone {
+			status = http.StatusNotFound
+		} else if resp.StatusCode == http.StatusRequestedRangeNotSatisfiable {
+			status = http.StatusRequestedRangeNotSatisfiable
+		}
+		response.Error(c, status, fmt.Sprintf("Upstream media returned HTTP %d", resp.StatusCode))
+		return
+	}
+
+	rawCT := strings.TrimSpace(resp.Header.Get("Content-Type"))
+	parsedMT, _, _ := mime.ParseMediaType(rawCT)
+	lowerMT := strings.ToLower(strings.TrimSpace(parsedMT))
+	if lowerMT == "text/html" || lowerMT == "application/xhtml+xml" || lowerMT == "image/svg+xml" {
+		response.Error(c, http.StatusBadGateway, "Upstream media returned unsupported HTML/SVG payload")
+		return
+	}
+	contentType := rawCT
+	if contentType == "" || lowerMT == "application/octet-stream" {
+		contentType = fallbackMime
+	}
+
+	c.Header("X-Content-Type-Options", "nosniff")
+	c.Header("Cache-Control", "private, no-store")
+	c.Header("Content-Type", contentType)
+	if cl := strings.TrimSpace(resp.Header.Get("Content-Length")); cl != "" {
+		c.Header("Content-Length", cl)
+	}
+	if cr := strings.TrimSpace(resp.Header.Get("Content-Range")); cr != "" {
+		c.Header("Content-Range", cr)
+	}
+	if ar := strings.TrimSpace(resp.Header.Get("Accept-Ranges")); ar != "" {
+		c.Header("Accept-Ranges", ar)
+	}
+	if c.Query("download") == "1" {
+		c.Header("Content-Disposition", fmt.Sprintf("attachment; filename=%q", filename))
+	}
+	c.Status(resp.StatusCode)
+	_, _ = io.Copy(c.Writer, resp.Body)
 }
 
 // CreateUsageCleanupTaskRequest represents cleanup task creation request

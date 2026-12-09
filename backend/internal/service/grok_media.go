@@ -388,6 +388,8 @@ type GrokVideoPendingBilling struct {
 	VideoResolution      string   `json:"video_resolution,omitempty"`
 	VideoDurationSeconds int      `json:"video_duration_seconds,omitempty"`
 	OriginalModel        string   `json:"original_model,omitempty"`
+	Prompt               string   `json:"prompt,omitempty"`
+	ReferenceURLs        []string `json:"reference_urls,omitempty"`
 	// CreatedAt is when the gateway accepted the async create (RFC3339Nano UTC).
 	// duration_ms for deferred billing is measured from this instant until the
 	// first official done+video.url observation (status poll or content download),

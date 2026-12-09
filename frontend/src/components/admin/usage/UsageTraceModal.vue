@@ -93,6 +93,9 @@
             <span v-if="detail.summary.image_count > 0" class="text-primary-600 dark:text-primary-400">
               {{ t('admin.usage.traceModal.imageCount', { count: detail.summary.image_count }) }}{{ detail.summary.image_size ? ` (${detail.summary.image_size})` : '' }}
             </span>
+            <span v-if="videoSummaryLabel" class="text-purple-600 dark:text-purple-400">
+              {{ videoSummaryLabel }}
+            </span>
           </div>
         </div>
 
@@ -160,27 +163,125 @@
         </div>
       </div>
 
-      <!-- Media Assets (Reference & Generated Images) -->
-      <div v-if="detail.media_assets?.length" class="space-y-2.5">
+      <!-- Media Assets (Reference & Generated Images / Videos) -->
+      <div v-if="detail.media_assets?.length" class="space-y-3">
         <div class="text-xs font-semibold text-gray-700 dark:text-gray-200">
           {{ t('admin.usage.traceModal.mediaTitle') }} ({{ detail.media_assets.length }})
         </div>
-        <div class="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
-          <a
-            v-for="(asset, idx) in detail.media_assets"
-            :key="`${asset.role}-${asset.local_key || asset.url || idx}`"
-            :href="asset.url || undefined"
-            target="_blank"
-            rel="noopener noreferrer"
+
+        <!-- Video Assets -->
+        <div v-if="videoAssets.length" class="grid grid-cols-1 gap-3 lg:grid-cols-2">
+          <div
+            v-for="{ asset, idx } in videoAssets"
+            :key="`video-${asset.role}-${asset.local_key || asset.remote_url || asset.url || idx}`"
+            class="flex flex-col overflow-hidden rounded-xl border border-gray-200 bg-white dark:border-dark-700 dark:bg-dark-900"
+          >
+            <div class="flex items-center justify-between gap-2 border-b border-gray-100 px-3 py-2 text-[11px] dark:border-dark-800">
+              <div class="flex min-w-0 items-center gap-2">
+                <span
+                  class="shrink-0 rounded-md px-1.5 py-0.5 text-[10px] font-semibold"
+                  :class="asset.role === 'reference'
+                    ? 'bg-amber-600/90 text-white'
+                    : 'bg-purple-600/90 text-white'"
+                >
+                  {{ asset.role === 'reference' ? t('admin.usage.traceModal.roleReference') : t('admin.usage.traceModal.roleVideoOutput') }}
+                </span>
+                <span class="truncate font-medium text-gray-700 dark:text-gray-200">
+                  {{ asset.label || asset.mime_type || 'video/mp4' }}
+                </span>
+              </div>
+              <span v-if="asset.size_bytes" class="shrink-0 font-mono text-[10px] text-gray-500 dark:text-gray-400">
+                {{ formatBytes(asset.size_bytes) }}
+              </span>
+            </div>
+
+            <div class="relative flex aspect-video items-center justify-center bg-black">
+              <video
+                v-if="activeVideoSrc(asset, idx) && !videoFailedIndices[idx]"
+                :key="`${idx}-${videoRetrySeed[idx] || 0}-${activeVideoSrc(asset, idx)}`"
+                :src="activeVideoSrc(asset, idx)"
+                controls
+                playsinline
+                loading="lazy"
+                preload="metadata"
+                width="640"
+                height="360"
+                referrerpolicy="no-referrer"
+                class="h-full max-h-[420px] w-full object-contain"
+                @error="handleVideoError(asset, idx)"
+                @loadeddata="handleVideoLoaded(idx)"
+              />
+              <div
+                v-else
+                class="flex flex-col items-center justify-center gap-2.5 px-4 py-6 text-center text-xs text-gray-300"
+              >
+                <p class="max-w-sm leading-relaxed">{{ t('admin.usage.traceModal.videoLoadFailed') }}</p>
+                <button
+                  type="button"
+                  class="inline-flex items-center gap-1 rounded-lg bg-white/10 px-2.5 py-1 text-xs font-medium text-white transition-colors hover:bg-white/20"
+                  @click="retryVideo(idx)"
+                >
+                  <Icon name="refresh" size="xs" />
+                  <span>{{ t('admin.usage.traceModal.retryVideo') }}</span>
+                </button>
+              </div>
+            </div>
+
+            <div class="flex flex-wrap items-center justify-between gap-2 border-t border-gray-100 bg-gray-50/70 px-3 py-2 text-[11px] dark:border-dark-800 dark:bg-dark-900/80">
+              <div class="flex flex-wrap items-center gap-1.5">
+                <a
+                  v-if="downloadUrlFor(asset)"
+                  :href="downloadUrlFor(asset)"
+                  :download="downloadFilenameFor(asset, idx)"
+                  class="inline-flex items-center gap-1 rounded-md bg-primary-600 px-2.5 py-1 font-medium text-white transition-colors hover:bg-primary-700"
+                >
+                  <Icon name="download" size="xs" />
+                  <span>{{ t('admin.usage.traceModal.downloadMedia') }}</span>
+                </a>
+                <button
+                  v-if="copyUrlFor(asset)"
+                  type="button"
+                  class="inline-flex items-center gap-1 rounded-md border border-gray-200 bg-white px-2 py-1 font-medium text-gray-700 transition-colors hover:bg-gray-100 dark:border-dark-700 dark:bg-dark-800 dark:text-gray-200 dark:hover:bg-dark-700"
+                  @click="copyTextValue(`media-${idx}`, copyUrlFor(asset))"
+                >
+                  <Icon :name="copiedKey === `media-${idx}` ? 'check' : 'copy'" size="xs" />
+                  <span>{{ copiedKey === `media-${idx}` ? t('common.copied') : t('admin.usage.traceModal.copyMediaUrl') }}</span>
+                </button>
+                <a
+                  v-if="asset.url"
+                  :href="asset.url"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="inline-flex items-center gap-1 rounded-md border border-gray-200 bg-white px-2 py-1 font-medium text-gray-700 transition-colors hover:bg-gray-100 dark:border-dark-700 dark:bg-dark-800 dark:text-gray-200 dark:hover:bg-dark-700"
+                >
+                  <Icon name="externalLink" size="xs" />
+                  <span>{{ t('admin.usage.traceModal.openInNewTab') }}</span>
+                </a>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Image Assets -->
+        <div v-if="imageAssets.length" class="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
+          <div
+            v-for="{ asset, idx } in imageAssets"
+            :key="`img-${asset.role}-${asset.local_key || asset.remote_url || asset.url || idx}`"
             class="group flex flex-col overflow-hidden rounded-xl border border-gray-200 bg-white transition-colors hover:border-primary-400 dark:border-dark-700 dark:bg-dark-900"
           >
-            <div class="relative aspect-square overflow-hidden bg-gray-100 dark:bg-dark-800">
+            <a
+              :href="asset.url || undefined"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="relative aspect-square block overflow-hidden bg-gray-100 dark:bg-dark-800"
+            >
               <img
                 v-if="asset.url"
                 :src="thumbUrlFor(asset.url)"
                 :alt="asset.label || asset.role"
                 loading="lazy"
                 decoding="async"
+                referrerpolicy="no-referrer"
                 class="h-full w-full object-cover transition-transform duration-150 group-hover:scale-[1.02]"
               />
               <span
@@ -191,12 +292,24 @@
               >
                 {{ asset.role === 'reference' ? t('admin.usage.traceModal.roleReference') : t('admin.usage.traceModal.roleOutput') }}
               </span>
-            </div>
+            </a>
             <div class="flex items-center justify-between gap-1 px-2 py-1.5 text-[11px] text-gray-500 dark:text-gray-400">
               <span class="truncate">{{ asset.label || asset.mime_type }}</span>
-              <span v-if="asset.size_bytes" class="shrink-0 font-mono text-[10px]">{{ formatBytes(asset.size_bytes) }}</span>
+              <div class="flex shrink-0 items-center gap-1">
+                <span v-if="asset.size_bytes" class="font-mono text-[10px]">{{ formatBytes(asset.size_bytes) }}</span>
+                <a
+                  v-if="downloadUrlFor(asset)"
+                  :href="downloadUrlFor(asset)"
+                  :download="downloadFilenameFor(asset, idx)"
+                  :title="t('admin.usage.traceModal.downloadMedia')"
+                  :aria-label="t('admin.usage.traceModal.downloadMedia')"
+                  class="inline-flex rounded p-0.5 text-gray-500 transition-colors hover:bg-gray-100 hover:text-gray-900 dark:text-gray-400 dark:hover:bg-dark-700 dark:hover:text-white"
+                >
+                  <Icon name="download" size="xs" />
+                </a>
+              </div>
             </div>
-          </a>
+          </div>
         </div>
       </div>
 
@@ -271,7 +384,7 @@ import { useI18n } from 'vue-i18n'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import Icon from '@/components/icons/Icon.vue'
 import { useClipboard } from '@/composables/useClipboard'
-import { adminUsageAPI, type UsageTraceDetail } from '@/api/admin/usage'
+import { adminUsageAPI, type UsageTraceDetail, type UsageTraceMediaAsset } from '@/api/admin/usage'
 import { formatDateTime } from '@/utils/format'
 
 const JSON_PREVIEW_CHAR_LIMIT = 100_000
@@ -297,6 +410,9 @@ const activeJsonTab = ref<JsonTabKey>('inbound')
 const wrapJson = ref(false)
 const showFullJson = ref(false)
 const copiedKey = ref<string | null>(null)
+const videoUseProxy = ref<Record<number, boolean>>({})
+const videoFailedIndices = ref<Record<number, boolean>>({})
+const videoRetrySeed = ref<Record<number, number>>({})
 let copiedTimer: ReturnType<typeof setTimeout> | null = null
 let activeAbortController: AbortController | null = null
 let loadSeq = 0
@@ -400,6 +516,99 @@ async function copyFullBundle() {
   await copyTextValue('bundle', getFormattedJson('all'))
 }
 
+function isVideoAsset(asset: UsageTraceMediaAsset): boolean {
+  const mime = (asset.mime_type || '').toLowerCase().trim()
+  if (mime.startsWith('video/')) return true
+  const candidate = (asset.remote_url || asset.url || '').split(/[?#]/)[0].toLowerCase()
+  return /\.(mp4|webm|mov|m4v|ogv)$/.test(candidate)
+}
+
+const indexedMediaAssets = computed(() =>
+  (detail.value?.media_assets ?? []).map((asset, idx) => ({ asset, idx }))
+)
+
+const videoAssets = computed(() => indexedMediaAssets.value.filter(({ asset }) => isVideoAsset(asset)))
+const imageAssets = computed(() => indexedMediaAssets.value.filter(({ asset }) => !isVideoAsset(asset)))
+
+const videoSummaryLabel = computed(() => {
+  const s = detail.value?.summary
+  if (!s) return ''
+  const count = s.video_count && s.video_count > 0 ? s.video_count : videoAssets.value.length
+  if (count <= 0) return ''
+  const metaParts: string[] = []
+  if (s.video_resolution) metaParts.push(s.video_resolution)
+  if (s.video_duration_seconds && s.video_duration_seconds > 0) metaParts.push(`${s.video_duration_seconds}s`)
+  const base = t('admin.usage.traceModal.videoCount', { count })
+  return metaParts.length > 0 ? `${base} (${metaParts.join(' · ')})` : base
+})
+
+function preferProxyForMixedContent(rawUrl?: string): boolean {
+  if (!rawUrl || typeof window === 'undefined') return false
+  return window.location.protocol === 'https:' && rawUrl.toLowerCase().startsWith('http://')
+}
+
+function activeVideoSrc(asset: UsageTraceMediaAsset, idx: number): string {
+  if ((videoUseProxy.value[idx] || preferProxyForMixedContent(asset.url)) && asset.proxy_url) {
+    return asset.proxy_url
+  }
+  return asset.url || asset.proxy_url || ''
+}
+
+function handleVideoError(asset: UsageTraceMediaAsset, idx: number) {
+  const current = activeVideoSrc(asset, idx)
+  if (!videoUseProxy.value[idx] && asset.proxy_url && current !== asset.proxy_url) {
+    videoUseProxy.value = { ...videoUseProxy.value, [idx]: true }
+    return
+  }
+  videoFailedIndices.value = { ...videoFailedIndices.value, [idx]: true }
+}
+
+function handleVideoLoaded(idx: number) {
+  if (videoFailedIndices.value[idx]) {
+    const next = { ...videoFailedIndices.value }
+    delete next[idx]
+    videoFailedIndices.value = next
+  }
+}
+
+function retryVideo(idx: number) {
+  const nextFailed = { ...videoFailedIndices.value }
+  delete nextFailed[idx]
+  videoFailedIndices.value = nextFailed
+  const nextProxy = { ...videoUseProxy.value }
+  delete nextProxy[idx]
+  videoUseProxy.value = nextProxy
+  videoRetrySeed.value = { ...videoRetrySeed.value, [idx]: (videoRetrySeed.value[idx] || 0) + 1 }
+}
+
+function downloadUrlFor(asset: UsageTraceMediaAsset): string {
+  if (asset.download_url) return asset.download_url
+  if (asset.url && asset.url.startsWith('/api/v1/image-studio-assets')) {
+    return asset.url.includes('?') ? `${asset.url}&download=1` : `${asset.url}?download=1`
+  }
+  return asset.url || ''
+}
+
+function copyUrlFor(asset: UsageTraceMediaAsset): string {
+  return asset.remote_url || asset.url || ''
+}
+
+function downloadFilenameFor(asset: UsageTraceMediaAsset, idx: number): string {
+  const label = (asset.label || '').trim()
+  if (label && !label.startsWith('#') && !/[\\/\r\n"]/.test(label)) {
+    return label
+  }
+  const idPart = detail.value?.summary.id || 'trace'
+  if (isVideoAsset(asset)) {
+    const mime = (asset.mime_type || '').toLowerCase()
+    const ext = mime === 'video/webm' ? '.webm' : mime === 'video/quicktime' ? '.mov' : '.mp4'
+    return `video-${idPart}-${idx + 1}${ext}`
+  }
+  const mime = (asset.mime_type || '').toLowerCase()
+  const ext = mime === 'image/jpeg' ? '.jpg' : mime === 'image/webp' ? '.webp' : mime === 'image/gif' ? '.gif' : '.png'
+  return `image-${idPart}-${idx + 1}${ext}`
+}
+
 function thumbUrlFor(url: string) {
   if (!url || !url.startsWith('/api/v1/image-studio-assets')) return url
   return url.includes('?') ? `${url}&thumb=md` : `${url}?thumb=md`
@@ -420,6 +629,9 @@ function resetState() {
   detail.value = null
   showFullJson.value = false
   copiedKey.value = null
+  videoUseProxy.value = {}
+  videoFailedIndices.value = {}
+  videoRetrySeed.value = {}
   formattedJsonCache.clear()
 }
 
@@ -437,6 +649,9 @@ async function loadTrace(id: number) {
   detail.value = null
   activeJsonTab.value = 'inbound'
   showFullJson.value = false
+  videoUseProxy.value = {}
+  videoFailedIndices.value = {}
+  videoRetrySeed.value = {}
   formattedJsonCache.clear()
   try {
     const res = await adminUsageAPI.getTrace(id, { signal: controller.signal })

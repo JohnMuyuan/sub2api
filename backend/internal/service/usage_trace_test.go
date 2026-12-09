@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -256,4 +258,112 @@ func TestApplyDurableUsageBillingRecordsGatewayTrace(t *testing.T) {
 	require.Contains(t, string(detail.InboundPayload), "你好 Grok")
 	require.Contains(t, string(detail.UpstreamRequest), "你好 Grok")
 	require.Equal(t, "https://api.x.ai/v1/responses", detail.Summary.UpstreamURL)
+}
+
+func TestUsageTraceServiceHistoricalVideoExtractionAndSignedProxy(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.Pricing.DataDir = t.TempDir()
+	cfg.JWT.Secret = "trace-video-proxy-secret"
+
+	res := "720p"
+	dur := 8
+	inboundEP := "/v1/videos"
+	traceRepo := &stubUsageTraceRepo{
+		saved: []*usagetrace.Record{
+			{
+				UsageLogID:       77,
+				RequestID:        "video:video_proxy_77",
+				APIKeyID:         5,
+				Model:            "sora-2",
+				InboundEndpoint:  "/v1/videos",
+				UpstreamURL:      "https://video-relay.example.com/v1/videos/task-77",
+				HTTPMethod:       http.MethodGet,
+				UpstreamStatus:   http.StatusOK,
+				UpstreamResponse: json.RawMessage(`{"id":"task-77","status":"completed","video_url":"https://cdn.example.com/renders/clip-77.mp4?sig=ok"}`),
+				// Simulate historical row stored before video MediaAsset extraction existed.
+				MediaAssets: []usagetrace.MediaAsset{},
+				CreatedAt:   time.Now(),
+			},
+			{
+				UsageLogID:       78,
+				RequestID:        "video:ssrf-78",
+				APIKeyID:         5,
+				Model:            "sora-2",
+				InboundEndpoint:  "/v1/videos",
+				UpstreamURL:      "https://video-relay.example.com/v1/videos/task-78",
+				UpstreamResponse: json.RawMessage(`{"id":"task-78","status":"completed","video_url":"http://127.0.0.1:8080/internal.mp4"}`),
+				MediaAssets:      []usagetrace.MediaAsset{},
+				CreatedAt:        time.Now(),
+			},
+		},
+	}
+	usageRepo := &stubTraceUsageLogRepo{
+		logs: map[int64]*UsageLog{
+			77: {
+				ID:                   77,
+				RequestID:            "video:video_proxy_77",
+				APIKeyID:             5,
+				Model:                "sora-2",
+				InboundEndpoint:      &inboundEP,
+				VideoCount:           1,
+				VideoResolution:      &res,
+				VideoDurationSeconds: &dur,
+				CreatedAt:            time.Now(),
+			},
+			78: {
+				ID:              78,
+				RequestID:       "video:ssrf-78",
+				APIKeyID:        5,
+				Model:           "sora-2",
+				InboundEndpoint: &inboundEP,
+				VideoCount:      1,
+				CreatedAt:       time.Now(),
+			},
+		},
+	}
+
+	svc := NewUsageTraceService(traceRepo, usageRepo, nil, nil, cfg)
+	defer svc.Stop()
+
+	detail, err := svc.GetTraceForUsageLog(context.Background(), 77)
+	require.NoError(t, err)
+	require.True(t, detail.HasTrace)
+	require.Equal(t, 1, detail.Summary.VideoCount)
+	require.Equal(t, "720p", detail.Summary.VideoResolution)
+	require.Equal(t, 8, detail.Summary.VideoDurationSeconds)
+	require.Len(t, detail.MediaAssets, 1)
+
+	asset := detail.MediaAssets[0]
+	require.Equal(t, "video/mp4", asset.MimeType)
+	require.Equal(t, "https://cdn.example.com/renders/clip-77.mp4?sig=ok", asset.URL)
+	require.Contains(t, asset.ProxyURL, "/api/v1/usage-trace-media?")
+	require.Contains(t, asset.DownloadURL, "download=1")
+
+	parsedProxy, err := url.Parse(asset.ProxyURL)
+	require.NoError(t, err)
+	q := parsedProxy.Query()
+	exp, err := strconv.ParseInt(q.Get("exp"), 10, 64)
+	require.NoError(t, err)
+
+	remoteURL, mimeType, filename, err := svc.ResolveTraceMediaProxy(context.Background(), 77, 0, exp, q.Get("sig"))
+	require.NoError(t, err)
+	require.Equal(t, "https://cdn.example.com/renders/clip-77.mp4?sig=ok", remoteURL)
+	require.Equal(t, "video/mp4", mimeType)
+	require.Equal(t, "clip-77.mp4", filename)
+
+	// Tampered signature and expired token must be rejected.
+	_, _, _, err = svc.ResolveTraceMediaProxy(context.Background(), 77, 0, exp, "0000")
+	require.ErrorIs(t, err, ErrImageStudioAssetForbidden)
+	_, _, _, err = svc.ResolveTraceMediaProxy(context.Background(), 77, 0, time.Now().Add(-time.Minute).Unix(), q.Get("sig"))
+	require.ErrorIs(t, err, ErrImageStudioAssetForbidden)
+
+	// Private/loopback remote URLs must be blocked by SSRF check even with a valid signature.
+	ssrfDetail, err := svc.GetTraceForUsageLog(context.Background(), 78)
+	require.NoError(t, err)
+	require.Len(t, ssrfDetail.MediaAssets, 1)
+	ssrfParsed, err := url.Parse(ssrfDetail.MediaAssets[0].ProxyURL)
+	require.NoError(t, err)
+	ssrfExp, _ := strconv.ParseInt(ssrfParsed.Query().Get("exp"), 10, 64)
+	_, _, _, err = svc.ResolveTraceMediaProxy(context.Background(), 78, 0, ssrfExp, ssrfParsed.Query().Get("sig"))
+	require.ErrorIs(t, err, ErrImageStudioAssetForbidden)
 }

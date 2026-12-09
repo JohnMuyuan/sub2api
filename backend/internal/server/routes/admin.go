@@ -25,6 +25,9 @@ func RegisterAdminRoutes(
 	if h != nil && h.Admin != nil && h.Admin.ImageStudio != nil {
 		v1.GET("/image-studio-assets", h.Admin.ImageStudio.ServeAsset)
 	}
+	if h != nil && h.Admin != nil && h.Admin.Usage != nil {
+		v1.GET("/usage-trace-media", h.Admin.Usage.ServeTraceMedia)
+	}
 
 	// 纯协议 worker 不使用管理员 JWT。它必须提供独立的高熵
 	// OPENAI_REAUTH_WORKER_TOKEN，handler 还会校验任务归属。
