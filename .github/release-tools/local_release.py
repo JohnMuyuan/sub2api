@@ -243,7 +243,7 @@ def main() -> int:
             print("Dry run complete (pass --publish to create the GitHub Release).", flush=True)
             return 0
 
-        # 7. Create draft release, upload assets, then publish as latest
+        # 7. Create draft release, upload assets serially with retry, then publish as latest
         exists = subprocess.run(
             ["gh", "release", "view", tag, "--repo", args.repo],
             stdout=subprocess.DEVNULL,
@@ -258,12 +258,26 @@ def main() -> int:
                 "--title", f"v{version}",
                 "--notes-file", str(notes_path),
             ])
-        run(["gh", "release", "edit", tag, "--notes-file", str(notes_path), "--repo", args.repo])
-        run([
-            "gh", "release", "upload", tag,
-            str(app_archive), str(reauth_archive), str(checksums_path),
-            "--clobber", "--repo", args.repo,
-        ])
+        else:
+            run(["gh", "release", "edit", tag, "--notes-file", str(notes_path), "--repo", args.repo])
+        for asset_path in (app_archive, reauth_archive, checksums_path):
+            last_err: Exception | None = None
+            for attempt in range(1, 4):
+                try:
+                    run([
+                        "gh", "release", "upload", tag,
+                        str(asset_path),
+                        "--clobber", "--repo", args.repo,
+                    ])
+                    last_err = None
+                    break
+                except subprocess.CalledProcessError as err:
+                    last_err = err
+                    if attempt == 3:
+                        raise
+                    print(f"Upload failed for {asset_path.name} (attempt {attempt}/3); retrying...", flush=True)
+            if last_err is not None:
+                raise last_err
         run(["gh", "release", "edit", tag, "--draft=false", "--latest", "--repo", args.repo])
         print(f"Published release {tag} ({args.repo}) from {source_sha}.", flush=True)
     return 0
