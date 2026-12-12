@@ -220,7 +220,7 @@ def main() -> int:
             f"{sha256_file(app_archive)}  {app_archive.name}",
             f"{sha256_file(reauth_archive)}  {reauth_archive.name}",
         ]
-        checksums_path.write_text("\n".join(checksums_lines) + "\n", encoding="utf-8")
+        checksums_path.write_text("\n".join(checksums_lines) + "\n", encoding="utf-8", newline="\n")
 
         # 6. Generate release notes using the repo's release-notes tool
         notes_path = stage / "custom-release-notes.md"

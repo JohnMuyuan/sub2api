@@ -383,7 +383,7 @@ download_and_extract() {
   curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 15 "$checksums_url" -o "${tmp_dir}/checksums.txt"
 
   local expected_sha=""
-  expected_sha="$(awk -v name="$archive_name" '$2 == name { print $1; exit }' "${tmp_dir}/checksums.txt")"
+  expected_sha="$(tr -d '\r' < "${tmp_dir}/checksums.txt" | awk -v name="$archive_name" 'NR==1{sub(/^\357\273\277/,"")} $2 == name { print $1; exit }')"
   [ -n "$expected_sha" ] || die "Could not find ${archive_name} entry in checksums.txt"
 
   log "Verifying SHA256 (${expected_sha})..."

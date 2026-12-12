@@ -21,7 +21,8 @@ echo '{"pricing":"ok"}' > "${pkg_dir}/resources/test.json"
 
 tar -czf "${tmp}/sub2api_1.0.1_linux_amd64.tar.gz" -C "$pkg_dir" sub2api resources
 good_sha="$(sha256sum "${tmp}/sub2api_1.0.1_linux_amd64.tar.gz" | awk '{print $1}')"
-printf '%s  sub2api_1.0.1_linux_amd64.tar.gz\n' "$good_sha" > "${tmp}/checksums.txt"
+# Deliberately include UTF-8 BOM + CRLF to guard against Windows-generated checksums.txt
+printf '\357\273\277%s  sub2api_1.0.1_linux_amd64.tar.gz\r\n' "$good_sha" > "${tmp}/checksums.txt"
 printf '0000000000000000000000000000000000000000000000000000000000000000  sub2api_1.0.1_linux_amd64.tar.gz\n' > "${tmp}/bad-checksums.txt"
 
 # Mock host environment (Linux x86_64 + docker + curl)
