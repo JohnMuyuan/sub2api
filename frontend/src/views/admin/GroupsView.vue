@@ -206,6 +206,8 @@
                                 ? 'bg-rose-100 text-rose-700 dark:bg-rose-900/30 dark:text-rose-400'
                               : value === 'opencode_go'
                                 ? 'bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-300'
+                              : value === 'ollama_cloud'
+                                ? 'bg-stone-100 text-stone-800 dark:bg-stone-900/30 dark:text-stone-300'
                                 : 'bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400',
               ]"
             >
@@ -616,6 +618,7 @@
           />
           <p class="input-hint">{{ t("admin.groups.platformHint") }}</p>
           <QwenPlatformNotice :user-id="authStore.user?.id" />
+          <NativeCNPlatformsNotice :user-id="authStore.user?.id" />
         </div>
         <!-- 从分组复制账号 -->
         <div v-if="!authStore.isSimpleMode && copyAccountsGroupOptions.length > 0">
@@ -1583,6 +1586,23 @@
           <p class="text-xs text-gray-500 dark:text-gray-400 mt-1">
             {{ t("admin.groups.openaiFast.hint") }}
           </p>
+          <div class="mt-3 pl-4 border-l-2 border-gray-200 dark:border-dark-400">
+            <div class="flex items-center justify-between gap-4">
+              <label class="text-sm text-gray-600 dark:text-gray-400">
+                {{ t("admin.groups.openaiFast.fastOAuthOnly") }}
+                <NewFeatureBadge v-if="authStore.user?.id != null" :notice-id="NEW_FEATURE_NOTICES.groupForcedTierOAuthOnly" :user-id="authStore.user?.id" />
+              </label>
+              <Toggle
+                data-testid="create-force-openai-fast-oauth-only"
+                :aria-label="t('admin.groups.openaiFast.fastOAuthOnly')"
+                v-model="createForm.force_openai_fast_oauth_only"
+                :disabled="!createForm.force_openai_fast"
+              />
+            </div>
+            <p class="text-xs text-gray-500 dark:text-gray-400 mt-1">
+              {{ t("admin.groups.openaiFast.fastOAuthOnlyHint") }}
+            </p>
+          </div>
           <div class="flex items-center justify-between gap-4 mt-4">
             <label class="text-sm text-gray-600 dark:text-gray-400">
               {{ t("admin.groups.openaiFast.forceUltrafast") }}
@@ -1597,6 +1617,23 @@
           <p class="text-xs text-gray-500 dark:text-gray-400 mt-1">
             {{ t("admin.groups.openaiFast.ultrafastHint") }}
           </p>
+          <div class="mt-3 pl-4 border-l-2 border-gray-200 dark:border-dark-400">
+            <div class="flex items-center justify-between gap-4">
+              <label class="text-sm text-gray-600 dark:text-gray-400">
+                {{ t("admin.groups.openaiFast.ultrafastOAuthOnly") }}
+                <NewFeatureBadge v-if="authStore.user?.id != null" :notice-id="NEW_FEATURE_NOTICES.groupForcedTierOAuthOnly" :user-id="authStore.user?.id" />
+              </label>
+              <Toggle
+                data-testid="create-force-openai-ultrafast-oauth-only"
+                :aria-label="t('admin.groups.openaiFast.ultrafastOAuthOnly')"
+                v-model="createForm.force_openai_ultrafast_oauth_only"
+                :disabled="!createForm.force_openai_ultrafast"
+              />
+            </div>
+            <p class="text-xs text-gray-500 dark:text-gray-400 mt-1">
+              {{ t("admin.groups.openaiFast.ultrafastOAuthOnlyHint") }}
+            </p>
+          </div>
           <div class="flex items-center justify-between gap-4 mt-4">
             <label class="text-sm text-gray-600 dark:text-gray-400">
               {{ t("admin.groups.openaiFast.free") }}
@@ -2185,6 +2222,7 @@
           />
           <p class="input-hint">{{ t("admin.groups.platformNotEditable") }}</p>
           <QwenPlatformNotice v-if="editForm.platform === 'qwen'" :user-id="authStore.user?.id" />
+          <NativeCNPlatformsNotice :user-id="authStore.user?.id" />
         </div>
         <!-- 分组账号便捷管理（直接添加或删除当前分组内账号） -->
         <GroupAccountsManager
@@ -3160,6 +3198,23 @@
           <p class="text-xs text-gray-500 dark:text-gray-400 mt-1">
             {{ t("admin.groups.openaiFast.hint") }}
           </p>
+          <div class="mt-3 pl-4 border-l-2 border-gray-200 dark:border-dark-400">
+            <div class="flex items-center justify-between gap-4">
+              <label class="text-sm text-gray-600 dark:text-gray-400">
+                {{ t("admin.groups.openaiFast.fastOAuthOnly") }}
+                <NewFeatureBadge v-if="authStore.user?.id != null" :notice-id="NEW_FEATURE_NOTICES.groupForcedTierOAuthOnly" :user-id="authStore.user?.id" />
+              </label>
+              <Toggle
+                data-testid="edit-force-openai-fast-oauth-only"
+                :aria-label="t('admin.groups.openaiFast.fastOAuthOnly')"
+                v-model="editForm.force_openai_fast_oauth_only"
+                :disabled="!editForm.force_openai_fast"
+              />
+            </div>
+            <p class="text-xs text-gray-500 dark:text-gray-400 mt-1">
+              {{ t("admin.groups.openaiFast.fastOAuthOnlyHint") }}
+            </p>
+          </div>
           <div class="flex items-center justify-between gap-4 mt-4">
             <label class="text-sm text-gray-600 dark:text-gray-400">
               {{ t("admin.groups.openaiFast.forceUltrafast") }}
@@ -3174,6 +3229,23 @@
           <p class="text-xs text-gray-500 dark:text-gray-400 mt-1">
             {{ t("admin.groups.openaiFast.ultrafastHint") }}
           </p>
+          <div class="mt-3 pl-4 border-l-2 border-gray-200 dark:border-dark-400">
+            <div class="flex items-center justify-between gap-4">
+              <label class="text-sm text-gray-600 dark:text-gray-400">
+                {{ t("admin.groups.openaiFast.ultrafastOAuthOnly") }}
+                <NewFeatureBadge v-if="authStore.user?.id != null" :notice-id="NEW_FEATURE_NOTICES.groupForcedTierOAuthOnly" :user-id="authStore.user?.id" />
+              </label>
+              <Toggle
+                data-testid="edit-force-openai-ultrafast-oauth-only"
+                :aria-label="t('admin.groups.openaiFast.ultrafastOAuthOnly')"
+                v-model="editForm.force_openai_ultrafast_oauth_only"
+                :disabled="!editForm.force_openai_ultrafast"
+              />
+            </div>
+            <p class="text-xs text-gray-500 dark:text-gray-400 mt-1">
+              {{ t("admin.groups.openaiFast.ultrafastOAuthOnlyHint") }}
+            </p>
+          </div>
           <div class="flex items-center justify-between gap-4 mt-4">
             <label class="text-sm text-gray-600 dark:text-gray-400">
               {{ t("admin.groups.openaiFast.free") }}
@@ -3789,6 +3861,8 @@
                                     ? 'bg-rose-100 text-rose-700 dark:bg-rose-900/30 dark:text-rose-400'
                                   : group.platform === 'opencode_go'
                                     ? 'bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-300'
+                                  : group.platform === 'ollama_cloud'
+                                    ? 'bg-stone-100 text-stone-800 dark:bg-stone-900/30 dark:text-stone-300'
                                     : 'bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400',
                   ]"
                 >
@@ -3854,6 +3928,7 @@
       width="wide"
       @close="closeCompositeRoutesModal"
     >
+      <NewFeatureBadge :notice-id="NEW_FEATURE_NOTICES.compositeAccountPool" :user-id="authStore.user?.id" />
       <div class="grid gap-5 lg:grid-cols-[minmax(0,1.15fr)_minmax(320px,0.85fr)]">
         <section class="min-w-0">
           <div class="mb-3 flex items-center justify-between gap-3">
@@ -4162,7 +4237,15 @@
                   v-if="compositePreviewDecision.matched"
                   class="space-y-1 text-gray-700 dark:text-gray-300"
                 >
-                  <div>
+                  <div v-if="compositePreviewDecision.candidate_platforms?.length">
+                    {{ t("admin.groups.compositeRoutes.candidatePlatforms") }}:
+                    {{
+                      compositePreviewDecision.candidate_platforms
+                        .map((p) => formatCompositePlatform(p))
+                        .join(", ")
+                    }}
+                  </div>
+                  <div v-else>
                     {{ t("admin.groups.compositeRoutes.targetPlatform") }}:
                     {{
                       formatCompositePlatform(
@@ -4172,7 +4255,10 @@
                   </div>
                   <div class="break-all">
                     {{ t("admin.groups.compositeRoutes.upstreamModel") }}:
-                    {{ compositePreviewDecision.upstream_model }}
+                    {{
+                      compositePreviewDecision.upstream_model ||
+                      compositePreviewDecision.public_model
+                    }}
                   </div>
                 </div>
                 <div
@@ -4252,9 +4338,11 @@
 </template>
 
 <script setup lang="ts">
+import NativeCNPlatformsNotice from '@/components/common/NativeCNPlatformsNotice.vue'
 import QwenPlatformNotice from '@/components/common/QwenPlatformNotice.vue'
 import { ref, reactive, computed, onMounted, onUnmounted, watch } from "vue";
 import { useI18n } from "vue-i18n";
+import { useRoute } from "vue-router";
 import { useAppStore } from "@/stores/app";
 import { useAuthStore } from "@/stores/auth";
 import { useOnboardingStore } from "@/stores/onboarding";
@@ -5000,6 +5088,8 @@ const createForm = reactive({
   long_context_pricing_enabled: true,
   force_openai_fast: false,
   force_openai_ultrafast: false,
+  force_openai_fast_oauth_only: false,
+  force_openai_ultrafast_oauth_only: false,
   free_openai_fast: false,
   free_openai_ultrafast: false,
   model_pricing: [] as PricingFormEntry[],
@@ -5373,6 +5463,8 @@ const editForm = reactive({
   long_context_pricing_enabled: true,
   force_openai_fast: false,
   force_openai_ultrafast: false,
+  force_openai_fast_oauth_only: false,
+  force_openai_ultrafast_oauth_only: false,
   free_openai_fast: false,
   free_openai_ultrafast: false,
   model_pricing: [] as PricingFormEntry[],
@@ -5887,6 +5979,8 @@ const closeCreateModal = () => {
   createForm.long_context_pricing_enabled = true;
   createForm.force_openai_fast = false;
   createForm.force_openai_ultrafast = false;
+  createForm.force_openai_fast_oauth_only = false;
+  createForm.force_openai_ultrafast_oauth_only = false;
   createForm.free_openai_fast = false;
   createForm.free_openai_ultrafast = false;
   createForm.model_pricing = [];
@@ -6022,6 +6116,14 @@ const handleCreateGroup = async () => {
       force_openai_ultrafast: normalizeGroupOpenAIFast(
         createForm.platform,
         createForm.force_openai_ultrafast,
+      ),
+      force_openai_fast_oauth_only: normalizeGroupOpenAIFast(
+        createForm.platform,
+        createForm.force_openai_fast_oauth_only,
+      ),
+      force_openai_ultrafast_oauth_only: normalizeGroupOpenAIFast(
+        createForm.platform,
+        createForm.force_openai_ultrafast_oauth_only,
       ),
       free_openai_fast: normalizeGroupOpenAIFast(
         createForm.platform,
@@ -6186,6 +6288,8 @@ const handleEdit = async (group: AdminGroup) => {
     group.long_context_pricing_enabled ?? true;
   editForm.force_openai_fast = group.force_openai_fast ?? false;
   editForm.force_openai_ultrafast = group.force_openai_ultrafast ?? false;
+  editForm.force_openai_fast_oauth_only = group.force_openai_fast_oauth_only ?? false;
+  editForm.force_openai_ultrafast_oauth_only = group.force_openai_ultrafast_oauth_only ?? false;
   editForm.free_openai_fast = group.free_openai_fast ?? false;
   editForm.free_openai_ultrafast = group.free_openai_ultrafast ?? false;
   const { generic, tools } = splitDeepseekToolPrices(group.platform, group.model_pricing ?? []);
@@ -6332,6 +6436,8 @@ const closeEditModal = () => {
   editForm.long_context_pricing_enabled = true;
   editForm.force_openai_fast = false;
   editForm.force_openai_ultrafast = false;
+  editForm.force_openai_fast_oauth_only = false;
+  editForm.force_openai_ultrafast_oauth_only = false;
   editForm.free_openai_fast = false;
   editForm.free_openai_ultrafast = false;
   editForm.model_pricing = [];
@@ -6397,6 +6503,14 @@ const handleUpdateGroup = async () => {
       force_openai_ultrafast: normalizeGroupOpenAIFast(
         editForm.platform,
         editForm.force_openai_ultrafast,
+      ),
+      force_openai_fast_oauth_only: normalizeGroupOpenAIFast(
+        editForm.platform,
+        editForm.force_openai_fast_oauth_only,
+      ),
+      force_openai_ultrafast_oauth_only: normalizeGroupOpenAIFast(
+        editForm.platform,
+        editForm.force_openai_ultrafast_oauth_only,
       ),
       free_openai_fast: normalizeGroupOpenAIFast(
         editForm.platform,
@@ -6668,6 +6782,12 @@ const formatCompositePlatform = (platform: string) => {
 
 const compositeRouteSourceLabel = (source: string) => {
   if (source === "route") return t("admin.groups.compositeRoutes.sources.route");
+  if (source === "account_model") {
+    return t("admin.groups.compositeRoutes.sources.accountModel");
+  }
+  if (source === "account_pool") {
+    return t("admin.groups.compositeRoutes.sources.accountPool");
+  }
   if (source === "detector") {
     return t("admin.groups.compositeRoutes.sources.detector");
   }
@@ -7067,6 +7187,25 @@ const saveSortOrder = async () => {
   }
 };
 
+const mediaEntryRoute = useRoute();
+const openMediaGroupEntry = async () => {
+  if (!mediaEntryRoute) return;
+  const editID = Number(mediaEntryRoute.query.edit);
+  if (Number.isSafeInteger(editID) && editID > 0) {
+    try {
+      await handleEdit(await adminAPI.groups.getById(editID));
+    } catch {
+      appStore.showError(t("mediaGeneration.loadFailed"));
+    }
+    return;
+  }
+  if (mediaEntryRoute.query.create_media === 'image' || mediaEntryRoute.query.create_media === 'video') {
+    createForm.platform = 'openai';
+    createForm.allow_image_generation = true;
+    openCreateModal();
+  }
+};
+
 onMounted(() => {
   loadGroups();
   if (!authStore.isSimpleMode) {
@@ -7075,7 +7214,9 @@ onMounted(() => {
   }
   document.addEventListener("click", handleClickOutside);
   document.addEventListener("keydown", handleDocumentKeydown);
+  void openMediaGroupEntry();
 });
+watch(() => [mediaEntryRoute?.query.edit, mediaEntryRoute?.query.create_media], openMediaGroupEntry);
 
 onUnmounted(() => {
   clearTimeout(searchTimeout);

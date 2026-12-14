@@ -2,6 +2,8 @@ export default {
   common: {
     followSystemTimezone: 'Follow site timezone',
     displayTimezone: 'Display timezone: {timezone}',
+    retry: 'Retry',
+    nativeCNPlatformsHint: 'MiMo, Doubao and Hunyuan support API keys and custom Chat Completions URLs. Change an existing account platform in the editor; model mappings are retained. Review the target groups.',
     qwenPlatformHint: 'Qwen uses OpenAI-compatible APIs with separate platform statistics. Existing OpenAI accounts and groups are not migrated automatically.',
     qwenCache: {
       title: 'Qwen cache and sessions',
@@ -76,6 +78,7 @@ export default {
     more: 'More',
     close: 'Close',
     toggleMenu: 'Toggle menu',
+    yesterdaySiteRank: 'Yesterday’s spend: site rank #{rank}',
     userMenu: 'User menu',
     userId: 'User ID',
     copyUserId: 'Copy user ID: {id}',
@@ -191,6 +194,25 @@ export default {
 
   // Navigation
   nav: {
+    customerSummary: {
+      knownDayBoundary: 'Calendar day · {timezone} {offset}',
+      title: 'Account summary',
+      balance: 'Balance',
+      today: 'Used today',
+      usage: 'Usage',
+      dayBoundary: 'Calendar day in server statistics timezone (zone not returned)',
+      updated: 'Summary updated {time}',
+      notLoaded: 'Summary not loaded',
+      refresh: 'Refresh spending summary',
+      stale: 'Showing the last successful snapshot; refresh pending.',
+    },
+    customerWorkspace: 'Workspace',
+    customerTools: 'Connect & tools',
+    customerAccount: 'Top-up & billing',
+    customerSupport: 'Account & support',
+    customerConnect: 'Connect hub',
+    customerBilling: 'Billing & redemption',
+
     dashboard: 'Dashboard',
     announcements: 'Announcements',
     apiKeys: 'API Keys',
@@ -199,6 +221,7 @@ export default {
     redeem: 'Redeem',
     affiliate: 'Affiliate Rebates',
     affiliateManagement: 'Affiliate Rebates',
+    agentReseller: 'Agent Reseller',
     affiliateInviteRecords: 'Invite Records',
     affiliateRebateRecords: 'Rebate Records',
     affiliateTransferRecords: 'Transfer Records',
@@ -350,6 +373,13 @@ export default {
       completing: 'Completing registration…',
       completeRegistrationFailed: 'Registration failed. Please check your invitation code and try again.'
     },
+    qq: {
+      signIn: 'Sign in with QQ',
+      callbackTitle: 'Signing you in with QQ',
+      callbackProcessing: 'Completing QQ sign-in, please wait…',
+      callbackHint: 'If you are not redirected automatically, return to the login page and try again.',
+      callbackMissingToken: 'The sign-in token is missing. Please sign in with QQ again.',
+    },
     dingtalk: {
       signIn: 'Continue with DingTalk',
       callbackTitle: 'Signing you in with DingTalk',
@@ -426,6 +456,7 @@ export default {
       wechatNotConfigured: 'WeChat sign-in is not configured yet.'
     },
     linuxdoCallbackPageTitle: 'LinuxDo Sign-In Callback',
+    qqCallbackPageTitle: 'QQ Sign-In Callback',
     dingtalkCallbackPageTitle: 'DingTalk Sign-In Callback',
     dingtalkProviderName: 'DingTalk',
     oidcCallbackPageTitle: 'OIDC Sign-In Callback',
@@ -466,6 +497,7 @@ export default {
     newPasswordPlaceholder: 'Enter your new password',
     confirmPassword: 'Confirm Password',
     confirmPasswordPlaceholder: 'Confirm your new password',
+    confirmRegisterPasswordPlaceholder: 'Confirm your password',
     confirmPasswordRequired: 'Please confirm your password',
     passwordsDoNotMatch: 'Passwords do not match',
     resetPassword: 'Reset Password',

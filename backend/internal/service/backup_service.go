@@ -683,7 +683,7 @@ func (s *BackupService) createBackup(ctx context.Context, triggeredBy string, ex
 		record.Status = "failed"
 		record.ErrorMsg = err.Error()
 		record.FinishedAt = time.Now().Format(time.RFC3339)
-		_ = s.saveRecord(ctx, record)
+		_ = s.saveRecord(context.Background(), record)
 		return record, err
 	}
 	defer func() { _ = cleanupBackupFiles(archivePath) }()
@@ -695,7 +695,7 @@ func (s *BackupService) createBackup(ctx context.Context, triggeredBy string, ex
 		record.Status = "failed"
 		record.ErrorMsg = err.Error()
 		record.FinishedAt = time.Now().Format(time.RFC3339)
-		_ = s.saveRecord(ctx, record)
+		_ = s.saveRecord(context.Background(), record)
 		return record, err
 	}
 

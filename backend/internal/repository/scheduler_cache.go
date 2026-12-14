@@ -1305,6 +1305,7 @@ func decodeCachedAccountPayload(payload string) (*service.Account, error) {
 	if err := json.Unmarshal([]byte(payload), &account); err != nil {
 		return nil, err
 	}
+	account.GuardInitialProxy()
 	return &account, nil
 }
 
@@ -1718,6 +1719,14 @@ func buildSchedulerMetadataAccount(account service.Account) service.Account {
 		Credentials:             filterSchedulerCredentials(account.Credentials),
 		Extra:                   filterSchedulerExtra(account.Extra),
 	}
+	if account.RequireInitialProxy() {
+		metadata.ProxyID = account.ProxyID
+		if account.Proxy != nil {
+			proxy := *account.Proxy
+			proxy.Username, proxy.Password = "", ""
+			metadata.Proxy = &proxy
+		}
+	}
 	// Media admission runs on this projection before full-account hydration.
 	// Preserve the live JWT tier precedence without copying tokens to metadata.
 	if account.IsGrokOAuth() {
@@ -1828,6 +1837,7 @@ func filterSchedulerExtra(extra map[string]any) map[string]any {
 		return nil
 	}
 	keys := []string{
+		service.UpstreamCostGuardStateExtraKey,
 		service.OAuthDegradationActionExtraKey,
 		// Images candidate authorization runs before full-account hydration.
 		service.ExtraImageModelsKey,
@@ -1841,6 +1851,9 @@ func filterSchedulerExtra(extra map[string]any) map[string]any {
 		// Dropping saved procurement cost silently substitutes the 0.1 default.
 		service.AccountCostMultiplierExtraKey,
 		service.AccountProbePenaltyExtraKey,
+		// Pool weights decide which same-priority peer is promoted in the default
+		// scheduler; the value must survive projection into scheduler caches.
+		service.OpenAIPoolWeightExtraKey,
 		// Anthropic shared-window and Fable-only threshold checks run on this
 		// projection. UpdateExtra refreshes both payloads without a bucket rebuild.
 		"session_window_utilization",
@@ -1895,6 +1908,7 @@ func filterSchedulerExtra(extra map[string]any) map[string]any {
 		"openai_excel_bps",
 		service.ExcelBPSProxyModeKey,
 		service.ExcelBPSProxyIDsKey,
+		service.OAuthInitialProxyRequiredExtraKey,
 		service.OpenAIProxyModeKey,
 		service.OpenAIProxyIDsKey,
 		"openai_excel_bps_proxy_source",
@@ -1906,6 +1920,14 @@ func filterSchedulerExtra(extra map[string]any) map[string]any {
 		"openai_excel_bps_mihomo",
 		"openai_excel_bps_models",
 		"openai_passthrough_model_filter",
+		// ollama_cloud 空 mapping 的出站白名单必须进投影：候选过滤的
+		// Account.IsModelSupported 以它为白名单（无清单即 deny-all）。
+		// 裁掉它，白名单账号会在选号阶段被整体误判为 model_not_supported，
+		// 表现为 ollama_cloud 分组恒 no available accounts。
+		service.OllamaCloudAllowedModelsExtraKey,
+		// ollama_cloud legacy 账号的 5h/7d 调度阈值停调跑在本投影上：
+		// 缺该快照键会导致快照态 decodeOllamaCloudUsageSnapshot 恒为 nil 而失去停调保护。
+		service.OllamaCloudUsageSnapshotExtraKey,
 		"codex_fingerprint_mode",
 		"codex_fingerprint_seed",
 		service.OpenAICodexSkipHarvestExtraKey,
@@ -1926,6 +1948,8 @@ func filterSchedulerExtra(extra map[string]any) map[string]any {
 		service.OpenAIAutoResetCreditEnabledExtraKey,
 		service.OpenAIAutoResetCredit5hThresholdExtraKey,
 		service.OpenAIAutoResetCredit7dThresholdExtraKey,
+		service.OpenAIAutoResetCredit5hDisabledExtraKey,
+		service.OpenAIAutoResetCredit7dDisabledExtraKey,
 		service.OpenAIAutoResetCreditStateExtraKey,
 		"model_rate_limits",
 		service.QualityModelIsolationKey,
@@ -1933,6 +1957,7 @@ func filterSchedulerExtra(extra map[string]any) map[string]any {
 		service.GrokMediaEligibleExtraKey,
 		"grok_billing_snapshot",
 		service.GrokRateLimitHistoryExtraKey,
+		"grok_usage_snapshot",
 	}
 	// Random scheduling thresholds count this month's full draws from here.
 	keys = append(keys, service.AccountSchedulingThresholdFullDrawExtraKeys()...)

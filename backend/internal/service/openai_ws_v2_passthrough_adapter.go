@@ -717,6 +717,9 @@ func (c *openAIWSClientFrameConn) WriteFrame(ctx context.Context, msgType coderw
 		if c.rewriteModelsETag != nil {
 			payload = c.rewriteModelsETag(payload)
 		}
+		if rewritten, changed := sanitizeOpenAICapacityShedErrorCodeForClient(payload); changed {
+			payload = rewritten
+		}
 	}
 	if c.controlCtx != nil {
 		ctx = requestcapture.WithSession(ctx, requestcapture.FromContext(c.controlCtx))
@@ -857,6 +860,11 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 	activePolicyModel.Store(&initialPolicyModel)
 	if capturedSessionModel != "" && capturedSessionModel != strings.TrimSpace(gjson.GetBytes(firstClientMessage, "model").String()) {
 		firstClientMessage = s.ReplaceModelInBody(firstClientMessage, capturedSessionModel)
+	}
+	if next, policyErr := enforceOpenAIWSGPT63PersistentCeiling(firstClientMessage, firstNonEmpty(capturedSessionModel, initialRequestModel), hooks); policyErr != nil {
+		return NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, policyErr.Error(), policyErr)
+	} else {
+		firstClientMessage = next
 	}
 	firstMessageResponsesLite := isOpenAIResponsesLiteWebSocketPayload(firstClientMessage)
 	if normalized, compatibilityChanged, normalizeErr := normalizeOpenAIResponsesWebSocketCompatibilityBodyWithConfig(s.cfg, firstClientMessage, account, firstMessageResponsesLite); normalizeErr != nil {
@@ -1008,6 +1016,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 		finishCapture(statusCode, handshakeHeaders, err)
 		cancelDial()
 		if err == nil {
+			recordOpenAIWSUpstreamMessageLimit(account.ID, handshakeHeaders)
 			break
 		}
 		var handshakeErr *openAIWSHandshakeError
@@ -1211,9 +1220,14 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 					err := errors.New("overlapping response.create is not supported")
 					return payload, nil, NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, err.Error(), err)
 				}
+				// Settle any previous turn whose terminal frame lacked a response_id
+				// (and therefore skipped OnTurnComplete) before advancing activeTurn,
+				// preventing concurrency slot leaks across turns.
+				if prevTurn := activeTurn.Swap(0); prevTurn > 0 && hooks != nil && hooks.AfterTurn != nil {
+					hooks.AfterTurn(int(prevTurn), nil, nil)
+				}
 				// A serialized request owns finalization even when admission rejects
-				// it: AfterTurn also clears per-request audit state. The previous
-				// turn has already settled, so this cannot release its slots.
+				// it: AfterTurn also clears per-request audit state.
 				activeTurn.Store(completedTurns.Load() + 1)
 				pendingUpstreamTurn.Store(true)
 				defer func() {
@@ -1394,6 +1408,13 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 						err = openAIWSUnsentTurn(err, clientPayload, requestModelForThisFrame, turnNo)
 					}
 					return payload, nil, err
+				}
+			}
+			if isResponseCreate {
+				if next, policyErr := enforceOpenAIWSGPT63PersistentCeiling(payload, model, hooks); policyErr != nil {
+					return payload, nil, NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, policyErr.Error(), policyErr)
+				} else {
+					payload = next
 				}
 			}
 			var turnLatencyCtx context.Context
@@ -1745,12 +1766,15 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 				if openAIWSModelFailureStatus(account, payload) != 0 {
 					modelUnavailable.Store(true)
 				}
-				if (eventType == "error" || eventType == "response.failed") && markOpenAIWSV2PassthroughCyberPolicy(c, payload) {
+				if eventType != "error" && eventType != "response.failed" {
+					return nil
+				}
+				if markOpenAIWSV2PassthroughCyberPolicy(c, payload) {
 					return nil
 				}
 				errCodeRaw, errTypeRaw, errMsgRaw := parseOpenAIWSErrorEventFields(payload)
 				isPreOutputRateLimit := eventType == "error" && !wroteDownstream && isOpenAIWSRateLimitError(errCodeRaw, errTypeRaw, errMsgRaw)
-				if (eventType == "error" || eventType == "response.failed") && !failureAccountSideEffectsApplied && !isPreOutputRateLimit {
+				if !failureAccountSideEffectsApplied && !isPreOutputRateLimit {
 					failureAccountSideEffectsApplied = s.handleOpenAIWSFailureAccountSideEffects(openAIWSForwardStreamPhaseContext(ctx, wroteDownstream, payload), account, *activePolicyModel.Load(), handshakeHeaders, payload)
 				}
 				if eventType != "error" {
