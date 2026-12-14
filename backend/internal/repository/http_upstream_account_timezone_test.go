@@ -18,15 +18,18 @@ type timezoneAccountReader struct {
 	account *service.Account
 }
 
-func TestHTTPUpstreamAccountTimezonePreservesRoutingWrapper(t *testing.T) {
+func TestHTTPUpstreamAccountTimezonePreservesUpstreamService(t *testing.T) {
 	cfg := &config.Config{}
-	cfg.Gateway.CodexGatewayPin.Enabled = true
 	upstream := NewHTTPUpstreamWithAccountTimezone(cfg, nil, nil, nil)
-	routed, ok := upstream.(*astraRoutingUpstream)
-	require.True(t, ok, "timezone support must preserve the configured routing wrapper")
-	delegate, ok := routed.delegate.(*httpUpstreamService)
+	svc, ok := upstream.(*httpUpstreamService)
+	require.True(t, ok, "timezone support must preserve the concrete httpUpstreamService")
+	require.NotNil(t, svc.accountTimezones)
+
+	guarded := ProvideHTTPUpstreamWithAccountTimezoneAndPoolGuard(cfg, nil, nil, nil, nil, nil, nil)
+	guardedSvc, ok := guarded.(*httpUpstreamService)
 	require.True(t, ok)
-	require.NotNil(t, delegate.accountTimezones)
+	require.NotNil(t, guardedSvc.accountTimezones)
+	require.NotNil(t, guardedSvc.poolGuard)
 }
 
 func (r timezoneAccountReader) GetByID(context.Context, int64) (*service.Account, error) {

@@ -1141,7 +1141,7 @@ router.beforeEach(async (to, _from, next) => {
     return
   }
 
-  if (to.meta.requiresAccountManagement && !authStore.canViewAccounts) {
+  if (to.meta.requiresAccountManagement && !(authStore.canViewAccounts || authStore.canManageAccounts)) {
     next('/dashboard')
     return
   }
