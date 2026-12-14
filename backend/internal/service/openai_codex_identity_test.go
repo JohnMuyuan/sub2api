@@ -350,7 +350,7 @@ func TestCodexCanonicalUserAgentFallsBackWithoutResolver(t *testing.T) {
 }
 
 func TestApplyOpenAICodexOAuthProbeHeadersMatchesCodexCLI(t *testing.T) {
-	require.Equal(t, "0.169.1", codexCLIVersion)
+	require.Equal(t, "0.177.4", codexCLIVersion)
 	require.Equal(t, "0.166.0", openAICodexAstraMinVersion)
 
 	req := httptest.NewRequest(http.MethodPost, chatgptCodexAPIURL, nil)
