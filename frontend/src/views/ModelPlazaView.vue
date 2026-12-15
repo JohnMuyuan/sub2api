@@ -5,7 +5,7 @@
   </AppLayout>
 
   <!-- 独立形态:共享顶部导航条 + 页脚 -->
-  <div v-else class="flex min-h-screen flex-col bg-gray-50 text-gray-900 dark:bg-dark-950 dark:text-white">
+  <div v-else class="flex min-h-screen flex-col bg-[#f8fafc] text-gray-900 dark:bg-[#050811] dark:text-white">
     <PlazaNavBar />
     <main class="mx-auto w-full max-w-7xl flex-1 px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
       <ModelPlazaContent :response="data" :loading="loading" :error="loadFailed" :initial-platform="initialPlatform" />

@@ -112,7 +112,9 @@ export default {
     footer: {
       allRightsReserved: 'All rights reserved.',
       tagline: 'A unified, reliable, and transparent AI API gateway.',
-      contact: 'Contact'
+      contact: 'Contact',
+      productHeading: 'Product',
+      accessHeading: 'Access & Support'
     },
     nav: {
       primaryLabel: 'Primary navigation',
@@ -124,11 +126,28 @@ export default {
     },
     hero: {
       kicker: 'Unified AI API Gateway',
+      headlinePrefix: 'One key for ',
+      headlineAccent: 'every frontier model',
       browseModels: 'Explore Models',
       endpointLabel: 'API Base URL',
       copyEndpoint: 'Copy API base URL',
       keyOnlyHint: 'Only have an API key?',
       keyOnlyLink: 'Check usage without signing in'
+    },
+    showcase: {
+      routingLabel: 'Gateway routing map',
+      activeBadge: 'Live map',
+      clientsLabel: 'Clients',
+      providersLabel: 'Providers',
+      pauseStrip: 'Pause provider strip',
+      playStrip: 'Play provider strip'
+    },
+    metrics: {
+      platforms: 'Supported platforms',
+      models: 'Public models',
+      liveSync: 'Live sync',
+      protocols: 'Native protocols',
+      baseline: 'Default baseline rate'
     },
     code: {
       tablistLabel: 'Choose a client quick-start example',
@@ -161,6 +180,8 @@ export default {
       kicker: 'Capabilities',
       title: 'One endpoint built for everyday work',
       description: 'Consolidate provider keys, account pooling, cache-friendly routing, and usage accounting behind a single gateway.',
+      dualAccount: 'Console account',
+      dualKey: 'Standalone API key',
       items: {
         protocol: {
           title: 'Multi-protocol compatibility',

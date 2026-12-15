@@ -860,34 +860,61 @@ export default {
       platforms: 'Platforms',
       groups: 'Groups',
       models: 'Models',
-      showing: 'Showing {models} models across {groups} groups'
+      showing: 'Showing {models} models across {groups} groups',
+      showingModels: '{models} models'
     },
     view: {
       label: 'Switch display view',
+      unitLabel: 'Token price unit',
       table: 'Table',
       cards: 'Cards'
+    },
+    sort: {
+      label: 'Sort models',
+      featured: 'Featured',
+      priceAsc: 'Price: low to high',
+      priceDesc: 'Price: high to low',
+      name: 'Name'
     },
     card: {
       effective: 'Estimated',
       officialShort: 'Official',
+      cacheSupported: 'Prompt cache',
       tiered: 'Tiered',
-      timePricing: 'Time-based'
+      timePricing: 'Time-based',
+      unitPerThousand: '/ 1K',
+      unitPerMillionShort: '/ 1M',
+      details: 'Details'
+    },
+    drawer: {
+      groupsTitle: 'Available groups & pricing ({count})',
+      tiersHint: 'This model uses long-context tier pricing. Switch to Table view to inspect all tiers.',
+      quickSnippet: 'Quick request example',
+      manageKeys: 'Manage API Keys',
+      signInForRates: 'Sign in for personal rates'
     },
     currency: {
       customerLabel: 'Your reference price: {currency} (discounted)', credits: 'Wallet credits',
       reference: 'Display reference: 1 USD = {rate} CNY',
       explanation: 'Wallet reference value: 1 credit = {value} {currency}. Display currencies are set by this site; official references can vary by platform or model. Check the currency symbols and headings. Display conversion does not change billing or represent your cost after recharge offers.',
       unavailable: 'Conversion settings are unavailable: your prices are in wallet credits and official references are in USD.',
+      detailsToggle: 'Conversion details',
       minimumCharge: 'Minimum {amount} per request',
     },
     filters: {
+      sidebarLabel: 'Filter models',
       platformLabel: 'Platform',
+      allPlatforms: 'All providers',
       groupLabel: 'Group',
+      allGroups: 'All groups',
       rateLabel: 'Rate',
       billingLabel: 'Billing',
       billingToken: 'Token',
       modelLabel: 'Model',
       searchPlaceholder: 'Search models',
+      searchCommandPlaceholder: 'Search models, providers, or groups…',
+      moreFilters: 'More filters (group / rate)',
+      reset: 'Reset',
       all: 'All'
     },
     badges: {

@@ -112,7 +112,9 @@ export default {
     footer: {
       allRightsReserved: '保留所有权利。',
       tagline: '统一、稳定、透明的 AI API 网关。',
-      contact: '联系管理员'
+      contact: '联系管理员',
+      productHeading: '产品入口',
+      accessHeading: '接入与支持'
     },
     nav: {
       primaryLabel: '主导航',
@@ -124,11 +126,28 @@ export default {
     },
     hero: {
       kicker: '统一 AI 接口网关',
+      headlinePrefix: '一个密钥，连接',
+      headlineAccent: '主流 AI 模型',
       browseModels: '浏览模型广场',
       endpointLabel: 'API 接口地址',
       copyEndpoint: '复制接口地址',
       keyOnlyHint: '仅持有 API Key？',
       keyOnlyLink: '免登录查询用量'
+    },
+    showcase: {
+      routingLabel: '统一路由拓扑',
+      activeBadge: '实时映射',
+      clientsLabel: '客户端',
+      providersLabel: '上游平台',
+      pauseStrip: '暂停平台滚动',
+      playStrip: '恢复平台滚动'
+    },
+    metrics: {
+      platforms: '支持模型平台',
+      models: '公开可用模型',
+      liveSync: '实时同步',
+      protocols: '兼容原生协议',
+      baseline: '默认基准倍率'
     },
     code: {
       tablistLabel: '选择客户端接入示例',
@@ -161,6 +180,8 @@ export default {
       kicker: '核心能力',
       title: '一套接口，覆盖日常开发与协作',
       description: '把多平台密钥、账号轮询、缓存复用与额度计量统一收口在一个稳定网关后方。',
+      dualAccount: '控制台账号',
+      dualKey: '独立 API Key',
       items: {
         protocol: {
           title: '统一多协议网关',

@@ -1,8 +1,12 @@
 <template>
   <header
     ref="headerRef"
-    class="pub-header sticky top-0 z-30 border-b border-gray-200/80 bg-white/85 backdrop-blur-xl dark:border-dark-800/80 dark:bg-dark-950/85"
-    :class="{ 'is-wide': isWide, 'is-measuring': isMeasuring }"
+    class="pub-header sticky top-0 z-30"
+    :class="{
+      'is-wide': isWide,
+      'is-measuring': isMeasuring,
+      'is-scrolled': isScrolled || !transparentTop
+    }"
   >
     <div ref="innerRef" class="pub-header-inner mx-auto flex h-16 max-w-7xl items-center gap-3 px-4 sm:px-6 lg:px-8">
       <!-- Brand -->
@@ -165,6 +169,7 @@ import { sanitizeUrl } from '@/utils/url'
 const props = defineProps<{
   currentPath?: string
   loginRedirect?: string
+  transparentTop?: boolean
 }>()
 
 const { t } = useI18n()
@@ -185,6 +190,7 @@ const menuButtonRef = ref<HTMLButtonElement | null>(null)
 
 const isWide = ref(false)
 const isMeasuring = ref(false)
+const isScrolled = ref(false)
 const menuOpen = ref(false)
 let lastCollapsedWidth = 0
 let resizeObserver: ResizeObserver | null = null
@@ -359,7 +365,15 @@ watch(
   () => closeMenu()
 )
 
+function handleScroll() {
+  isScrolled.value = typeof window !== 'undefined' && window.scrollY > 12
+}
+
 onMounted(async () => {
+  handleScroll()
+  if (typeof window !== 'undefined') {
+    window.addEventListener('scroll', handleScroll, { passive: true })
+  }
   await nextTick()
   syncLayout(true)
   if (typeof ResizeObserver !== 'undefined') {
@@ -374,6 +388,9 @@ onMounted(async () => {
 })
 
 onBeforeUnmount(() => {
+  if (typeof window !== 'undefined') {
+    window.removeEventListener('scroll', handleScroll)
+  }
   resizeObserver?.disconnect()
   if (rafId !== null && typeof cancelAnimationFrame === 'function') {
     cancelAnimationFrame(rafId)
@@ -386,6 +403,41 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
+.pub-header {
+  border-block-end: 1px solid transparent;
+  background-color: transparent;
+  transition:
+    background-color 180ms ease-out,
+    border-color 180ms ease-out,
+    box-shadow 180ms ease-out;
+}
+
+.pub-header.is-scrolled {
+  border-block-end-color: rgb(var(--c-neutral-200, 226 232 240) / 0.75);
+  background-color: rgb(255 255 255 / 0.72);
+  backdrop-filter: blur(20px) saturate(180%);
+  -webkit-backdrop-filter: blur(20px) saturate(180%);
+  box-shadow: 0 1px 12px rgb(15 23 42 / 0.04);
+}
+
+.dark .pub-header.is-scrolled {
+  border-block-end-color: rgb(255 255 255 / 0.07);
+  background-color: rgb(5 8 17 / 0.74);
+  box-shadow: 0 1px 16px rgb(0 0 0 / 0.35);
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .pub-header.is-scrolled {
+    background-color: #ffffff;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+
+  .dark .pub-header.is-scrolled {
+    background-color: #050811;
+  }
+}
+
 .pub-header-inner > * {
   flex-shrink: 0;
   white-space: nowrap;
@@ -486,8 +538,14 @@ onBeforeUnmount(() => {
   font-weight: 500;
   color: rgb(var(--c-neutral-600, 71 85 105));
   transition:
-    color 0.15s ease,
-    background-color 0.15s ease;
+    color 150ms ease,
+    background-color 150ms ease,
+    scale 120ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.pub-nav-link:active,
+.pub-actions :is(a, button):active {
+  scale: 0.97;
 }
 
 .dark .pub-nav-link {

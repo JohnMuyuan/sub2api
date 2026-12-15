@@ -865,34 +865,61 @@ export default {
       platforms: '已接入平台',
       groups: '可用分组',
       models: '可用模型',
-      showing: '当前显示 {models} 个模型 · {groups} 个分组'
+      showing: '当前显示 {models} 个模型 · {groups} 个分组',
+      showingModels: '共 {models} 个模型'
     },
     view: {
       label: '切换展示视图',
-      table: '表格',
+      unitLabel: '切换计价单位',
+      table: '价目表',
       cards: '卡片'
+    },
+    sort: {
+      label: '排序方式',
+      featured: '推荐排序',
+      priceAsc: '价格从低到高',
+      priceDesc: '价格从高到低',
+      name: '按名称排序'
     },
     card: {
       effective: '参考实付',
       officialShort: '官方',
+      cacheSupported: '支持缓存',
       tiered: '阶梯计价',
-      timePricing: '分时倍率'
+      timePricing: '分时倍率',
+      unitPerThousand: '/ 1K',
+      unitPerMillionShort: '/ 1M',
+      details: '详情'
+    },
+    drawer: {
+      groupsTitle: '可用分组与价格（{count}）',
+      tiersHint: '该模型包含长上下文阶梯定价，可切换价目表查看完整档位。',
+      quickSnippet: '快速调用示例',
+      manageKeys: '前往管理 API Key',
+      signInForRates: '登录查看专属倍率'
     },
     currency: {
       customerLabel: '客户参考价：{currency}（折后）', credits: '站内额度',
       reference: '展示参考汇率：1 USD = {rate} CNY',
       explanation: '站内额度参考价值：1 额度 = {value} {currency}。客户价与官方参考价的币种由站点设置，官方价可按平台／模型不同；以金额符号和列标题为准。参考换算不改变实际扣费，也不代表充值优惠后的成本。',
       unavailable: '暂未取得换算配置：客户价显示站内额度，官方参考价显示美元。',
+      detailsToggle: '查看换算说明',
       minimumCharge: '单次最低 {amount}',
     },
     filters: {
+      sidebarLabel: '模型筛选',
       platformLabel: '平台',
+      allPlatforms: '全部厂商',
       groupLabel: '分组',
+      allGroups: '全部分组',
       rateLabel: '倍率',
       billingLabel: '计费',
       billingToken: '按 Token',
       modelLabel: '模型',
       searchPlaceholder: '搜索模型名称',
+      searchCommandPlaceholder: '搜索模型名称、厂商或分组…',
+      moreFilters: '更多筛选（分组 / 倍率）',
+      reset: '重置',
       all: '全部'
     },
     badges: {

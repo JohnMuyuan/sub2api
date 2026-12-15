@@ -36,6 +36,10 @@ vi.mock('@/stores/app', () => ({
   useAppStore: () => appStore,
 }))
 
+vi.mock('@/stores/auth', () => ({
+  useAuthStore: () => authStore,
+}))
+
 vi.mock('vue-i18n', async (importOriginal) => {
   const actual = await importOriginal<typeof import('vue-i18n')>()
   return {
@@ -218,6 +222,7 @@ describe('HomeView default landing page', () => {
     expect(wrapper.find('#pricing').exists()).toBe(true)
     expect(wrapper.findAll('#faq details').length).toBe(6)
     expect(wrapper.find('#faq summary h3').exists()).toBe(false)
+    expect(wrapper.find('.home-marquee-toggle').attributes('aria-pressed')).toBeUndefined()
     expect(wrapper.text()).toContain('home.ctaBanner.primaryInvite')
 
     const codeTabs = wrapper.findAll('.home-code-tab')
@@ -278,6 +283,7 @@ describe('HomeView default landing page', () => {
     await flushPromises()
 
     expect(getModelPlazaMock).toHaveBeenCalledOnce()
+    expect(wrapper.findAll('[data-testid="plaza-model-card"]')).toHaveLength(1)
     expect(wrapper.find('#models').text()).toContain('claude-sonnet-4-6')
     expect(wrapper.find('#pricing').text()).toContain('Claude Public')
     expect(wrapper.find('#pricing').text()).toContain('0.8×')
