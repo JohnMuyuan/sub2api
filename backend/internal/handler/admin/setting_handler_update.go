@@ -466,6 +466,8 @@ type UpdateSettingsRequest struct {
 	ExcelBPSImageTTLMinutes               *int    `json:"excel_bps_image_ttl_minutes"`
 
 	SmartOpsHiddenMenuItems []string `json:"smart_ops_hidden_menu_items" binding:"max=100,dive,max=128"`
+	AdminSidebarHiddenItems []string `json:"admin_sidebar_hidden_items" binding:"max=100,dive,max=128"`
+	UserSidebarHiddenItems  []string `json:"user_sidebar_hidden_items" binding:"max=100,dive,max=128"`
 }
 
 // UpdateSettings 更新系统设置
@@ -1955,6 +1957,18 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 				return req.SmartOpsHiddenMenuItems
 			}
 			return previousSettings.SmartOpsHiddenMenuItems
+		}(),
+		AdminSidebarHiddenItems: func() []string {
+			if _, sent := sentFields["admin_sidebar_hidden_items"]; sent {
+				return service.NormalizeAdminSidebarHiddenItems(req.AdminSidebarHiddenItems)
+			}
+			return previousSettings.AdminSidebarHiddenItems
+		}(),
+		UserSidebarHiddenItems: func() []string {
+			if _, sent := sentFields["user_sidebar_hidden_items"]; sent {
+				return service.NormalizeUserSidebarHiddenItems(req.UserSidebarHiddenItems)
+			}
+			return previousSettings.UserSidebarHiddenItems
 		}(),
 		RequestCaptureEnabled: func() bool {
 			if req.RequestCaptureEnabled != nil {

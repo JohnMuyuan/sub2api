@@ -6,6 +6,8 @@ import { DEFAULT_SMART_OPS_HIDDEN_MENU_ITEMS } from '@/constants/smartOpsMenu'
 
 export const useAdminSettingsStore = defineStore('adminSettings', () => {
   const smartOpsHiddenMenuItems = ref<string[]>([...DEFAULT_SMART_OPS_HIDDEN_MENU_ITEMS])
+  const adminSidebarHiddenItems = ref<string[]>([])
+  const userSidebarHiddenItems = ref<string[]>([])
   const requestCaptureEnabled = ref(false)
   const loaded = ref(false)
   const loading = ref(false)
@@ -72,6 +74,8 @@ export const useAdminSettingsStore = defineStore('adminSettings', () => {
         adminAPI.payment.getConfig()
       ])
       smartOpsHiddenMenuItems.value = [...(settings.smart_ops_hidden_menu_items ?? DEFAULT_SMART_OPS_HIDDEN_MENU_ITEMS)]
+      adminSidebarHiddenItems.value = Array.isArray(settings.admin_sidebar_hidden_items) ? [...settings.admin_sidebar_hidden_items] : []
+      userSidebarHiddenItems.value = Array.isArray(settings.user_sidebar_hidden_items) ? [...settings.user_sidebar_hidden_items] : []
       requestCaptureEnabled.value = settings.request_capture_enabled === true
       opsMonitoringEnabled.value = settings.ops_monitoring_enabled ?? true
       writeCachedBool('ops_monitoring_enabled_cached', opsMonitoringEnabled.value)
@@ -148,6 +152,8 @@ export const useAdminSettingsStore = defineStore('adminSettings', () => {
 
   return {
     smartOpsHiddenMenuItems,
+    adminSidebarHiddenItems,
+    userSidebarHiddenItems,
     requestCaptureEnabled,
     setRequestCaptureEnabledLocal,
     loaded,

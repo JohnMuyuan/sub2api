@@ -134,6 +134,18 @@ export default {
           enabled: '允许 API Key 同时使用多个分组',
         },
 
+        sidebarVisibility: {
+          title: '侧边栏菜单管理',
+          description: '按需隐藏或恢复侧边栏与快捷搜索入口，适合自用或亲友小站。调整后请点击页面底部保存。',
+          personalPreset: '一键自用精简',
+          showAll: '全部显示',
+          adminTitle: '管理端侧边栏',
+          userTitle: '用户端侧边栏',
+          count: '显示 {visible} / {total}',
+          purchaseLabel: '购买 / 充值',
+          hint: '系统设置（/admin/settings）与用户仪表盘（/dashboard）始终锁定保留；被隐藏的用户端页面同时会禁止普通用户通过 URL 直接访问。',
+        },
+
         smartOpsSidebar: {
           title: '智能运维侧边栏',
           description: '选择侧边栏中展示的智能运维入口。保存后对所有管理员生效；仅隐藏菜单，不会停止后台任务、修改功能配置或禁止直接访问页面。',

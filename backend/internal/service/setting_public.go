@@ -197,6 +197,7 @@ func (s *SettingService) getBasePublicSettings(ctx context.Context) (*PublicSett
 		SettingKeyTablePageSizeOptions,
 		SettingKeyCustomMenuItems,
 		SettingKeyCustomEndpoints,
+		SettingKeyUserSidebarHiddenItems,
 		SettingKeyLinuxDoConnectEnabled,
 		SettingKeyDingTalkConnectEnabled,
 		SettingKeyWeChatConnectEnabled,
@@ -357,6 +358,7 @@ func (s *SettingService) getBasePublicSettings(ctx context.Context) (*PublicSett
 		TablePageSizeOptions:                tablePageSizeOptions,
 		CustomMenuItems:                     settings[SettingKeyCustomMenuItems],
 		CustomEndpoints:                     settings[SettingKeyCustomEndpoints],
+		UserSidebarHiddenItems:              parseSidebarHiddenItems(settings[SettingKeyUserSidebarHiddenItems], lockedUserSidebarPaths...),
 		LinuxDoOAuthEnabled:                 linuxDoEnabled,
 		QQOAuthEnabled:                      qq.Enabled && qq.Validate() == nil,
 		DingTalkOAuthEnabled:                dingTalkEnabled,
@@ -696,6 +698,7 @@ type PublicSettingsInjectionPayload struct {
 	TablePageSizeOptions                []int                    `json:"table_page_size_options"`
 	CustomMenuItems                     json.RawMessage          `json:"custom_menu_items"`
 	CustomEndpoints                     json.RawMessage          `json:"custom_endpoints"`
+	UserSidebarHiddenItems              []string                 `json:"user_sidebar_hidden_items"`
 	LinuxDoOAuthEnabled                 bool                     `json:"linuxdo_oauth_enabled"`
 	QQOAuthEnabled                      bool                     `json:"qq_oauth_enabled"`
 	DingTalkOAuthEnabled                bool                     `json:"dingtalk_oauth_enabled"`
@@ -810,6 +813,7 @@ func (s *SettingService) GetPublicSettingsForInjection(ctx context.Context) (any
 		TablePageSizeOptions:                settings.TablePageSizeOptions,
 		CustomMenuItems:                     filterUserVisibleMenuItems(settings.CustomMenuItems),
 		CustomEndpoints:                     safeRawJSONArray(settings.CustomEndpoints),
+		UserSidebarHiddenItems:              NormalizeUserSidebarHiddenItems(settings.UserSidebarHiddenItems),
 		LinuxDoOAuthEnabled:                 settings.LinuxDoOAuthEnabled,
 		QQOAuthEnabled:                      settings.QQOAuthEnabled,
 		DingTalkOAuthEnabled:                settings.DingTalkOAuthEnabled,

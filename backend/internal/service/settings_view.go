@@ -371,6 +371,8 @@ type SystemSettings struct {
 	ErrorRequestsBalanceMode    string
 	AllowUserViewErrorRequests  bool
 	SmartOpsHiddenMenuItems     []string // Sidebar presentation only; does not disable jobs or routes.
+	AdminSidebarHiddenItems     []string // Hidden top-level/child admin sidebar paths (excluding /admin/settings).
+	UserSidebarHiddenItems      []string // Hidden user sidebar paths (also blocked for non-admin direct navigation).
 	RequestCaptureEnabled       bool
 	RequestCaptureQuotaMiB      int64
 	RequestCaptureRetentionDays int
@@ -445,6 +447,7 @@ type PublicSettings struct {
 	TablePageSizeOptions        []int
 	CustomMenuItems             string // JSON array of custom menu items
 	CustomEndpoints             string // JSON array of custom endpoints
+	UserSidebarHiddenItems      []string
 
 	LinuxDoOAuthEnabled      bool
 	QQOAuthEnabled           bool

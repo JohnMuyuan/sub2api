@@ -275,6 +275,7 @@ import { resolveSiteBillingMode } from '@/utils/siteBillingMode'
 import { useBatchImageAccess } from '@/composables/useBatchImageAccess'
 import { getCustomMenuLabel } from '@/utils/customMenu'
 import { filterSmartOpsSidebar } from '@/utils/smartOpsSidebar'
+import { filterHiddenSidebarItems, LOCKED_ADMIN_SIDEBAR_PATHS, LOCKED_USER_SIDEBAR_PATHS } from '@/constants/sidebarMenu'
 import { NEW_FEATURE_NOTICES } from '@/constants/newFeatureNotices'
 import { useSiteColorMode } from '@/composables/useSiteTheme'
 
@@ -908,7 +909,8 @@ function buildSelfNavItems(withDashboard: boolean): NavItem[] {
 // finalizeNav 合并三重过滤：featureFlag 过滤 + simple 模式过滤。
 function finalizeNav(items: NavItem[]): NavItem[] {
   const visible = applyFeatureFlags(items)
-  return authStore.isSimpleMode ? visible.filter(item => !item.hideInSimpleMode) : visible
+  const scoped = authStore.isSimpleMode ? visible.filter(item => !item.hideInSimpleMode) : visible
+  return filterHiddenSidebarItems(scoped, appStore.cachedPublicSettings?.user_sidebar_hidden_items, LOCKED_USER_SIDEBAR_PATHS)
 }
 
 // User navigation items (for regular users)
@@ -1033,7 +1035,11 @@ const adminNavItems = computed((): NavItem[] => {
     { path: '/admin/audit-logs', label: t('nav.auditLogs'), icon: ShieldIcon, hideInSimpleMode: true }
   ]
 
-  const visible = filterSmartOpsSidebar(applyFeatureFlags(baseItems), adminSettingsStore.smartOpsHiddenMenuItems)
+  const visible = filterHiddenSidebarItems(
+    filterSmartOpsSidebar(applyFeatureFlags(baseItems), adminSettingsStore.smartOpsHiddenMenuItems),
+    adminSettingsStore.adminSidebarHiddenItems,
+    LOCKED_ADMIN_SIDEBAR_PATHS
+  )
 
   // 简单模式下，在系统设置前插入 API密钥
   if (authStore.isSimpleMode) {

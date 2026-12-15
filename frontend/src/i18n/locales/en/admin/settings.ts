@@ -134,6 +134,18 @@ export default {
           enabled: 'Allow API keys to use multiple groups',
         },
 
+        sidebarVisibility: {
+          title: 'Sidebar menu management',
+          description: 'Show or hide sidebar entries and quick-search items for personal or small-group use. Click Save after adjusting.',
+          personalPreset: 'Personal & Friends preset',
+          showAll: 'Show all',
+          adminTitle: 'Admin sidebar',
+          userTitle: 'User sidebar',
+          count: '{visible} / {total} visible',
+          purchaseLabel: 'Purchase / Top up',
+          hint: 'System Settings (/admin/settings) and Dashboard (/dashboard) always remain visible. Hidden user entries also redirect direct URL visits back to the dashboard for non-admins.',
+        },
+
         smartOpsSidebar: {
           title: 'Smart operations sidebar',
           description: 'Choose which smart operations entries appear in the sidebar. Saving applies to all administrators. Hiding a menu does not stop background jobs, change feature settings, or block direct page access.',

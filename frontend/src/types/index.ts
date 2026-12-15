@@ -278,6 +278,7 @@ export interface PublicSettings {
   table_page_size_options: number[]
   custom_menu_items: CustomMenuItem[]
   custom_endpoints: CustomEndpoint[]
+  user_sidebar_hidden_items?: string[]
   linuxdo_oauth_enabled: boolean
   dingtalk_oauth_enabled?: boolean
   qq_oauth_enabled?: boolean

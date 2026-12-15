@@ -7629,6 +7629,10 @@
         <!-- Tab: Features (功能开关) -->
         <div v-show="activeTab === 'features'" class="space-y-6">
           <ErrorRequestSettings v-model="form.error_requests_balance_mode" :user-id="authStore.user?.id" />
+        <SidebarVisibilitySettings
+          v-model:admin-hidden="form.admin_sidebar_hidden_items"
+          v-model:user-hidden="form.user_sidebar_hidden_items"
+        />
         <SmartOpsSidebarSettings v-model="form.smart_ops_hidden_menu_items" />
         <GroupQualityRoutingSettings v-model="form.api_key_group_quality_routing_enabled" :multi-group-enabled="form.api_key_multi_group_enabled" :user-id="authStore.user?.id" />
         <div class="card" data-testid="api-key-multi-group-settings">
@@ -9957,6 +9961,7 @@ import { formatBalanceRechargeMultiplier } from "@/utils/rechargeBonus";
 import { useAdminSettingsStore } from "@/stores/adminSettings";
 import GroupQualityRoutingSettings from "@/components/admin/GroupQualityRoutingSettings.vue";
 import SmartOpsSidebarSettings from "@/components/settings/SmartOpsSidebarSettings.vue";
+import SidebarVisibilitySettings from "@/components/settings/SidebarVisibilitySettings.vue";
 import ErrorRequestSettings from '@/components/settings/ErrorRequestSettings.vue';
 import NewFeatureBadge from "@/components/common/NewFeatureBadge.vue";
 import GroupSelector from "@/components/common/GroupSelector.vue";
@@ -11054,6 +11059,8 @@ const form = reactive<SettingsForm>({
   usage_show_cache_rate_to_users: false,
   usage_show_upstream_response_model_to_users: false,
   smart_ops_hidden_menu_items: [...DEFAULT_SMART_OPS_HIDDEN_MENU_ITEMS],
+  admin_sidebar_hidden_items: [] as string[],
+  user_sidebar_hidden_items: [] as string[],
   request_capture_enabled: false,
   request_capture_quota_mib: 1024,
   request_capture_retention_days: 7,
@@ -12064,6 +12071,8 @@ async function loadSettings() {
       }
     }
     form.smart_ops_hidden_menu_items = [...(settings.smart_ops_hidden_menu_items ?? DEFAULT_SMART_OPS_HIDDEN_MENU_ITEMS)];
+    form.admin_sidebar_hidden_items = [...(settings.admin_sidebar_hidden_items ?? [])];
+    form.user_sidebar_hidden_items = [...(settings.user_sidebar_hidden_items ?? [])];
     savedBalanceMergeEnabled = !!settings.balance_merge_settlement_enabled;
     balanceMergeUserIDsText.value = (settings.balance_merge_settlement_user_ids ?? []).join(", ");
     // For this optional override, null explicitly selects per-account rates.
@@ -12917,6 +12926,8 @@ async function saveSettings() {
       usage_show_cache_rate_to_users: form.usage_show_cache_rate_to_users,
       usage_show_upstream_response_model_to_users: form.usage_show_upstream_response_model_to_users,
       smart_ops_hidden_menu_items: form.smart_ops_hidden_menu_items,
+      admin_sidebar_hidden_items: form.admin_sidebar_hidden_items,
+      user_sidebar_hidden_items: form.user_sidebar_hidden_items,
       request_capture_enabled: form.request_capture_enabled,
       request_capture_quota_mib: form.request_capture_quota_mib,
       request_capture_retention_days: form.request_capture_retention_days,
@@ -12983,6 +12994,14 @@ async function saveSettings() {
     balanceMergeUserIDsText.value = (updated.balance_merge_settlement_user_ids ?? []).join(", ");
     savedPaymentFeeRate.value = updated.payment_recharge_fee_rate ?? savedPaymentFeeRate.value;
     adminSettingsStore.smartOpsHiddenMenuItems = [...(updated.smart_ops_hidden_menu_items ?? DEFAULT_SMART_OPS_HIDDEN_MENU_ITEMS)];
+    adminSettingsStore.adminSidebarHiddenItems = [...(updated.admin_sidebar_hidden_items ?? [])];
+    adminSettingsStore.userSidebarHiddenItems = [...(updated.user_sidebar_hidden_items ?? [])];
+    if (appStore.cachedPublicSettings) {
+      appStore.cachedPublicSettings = {
+        ...appStore.cachedPublicSettings,
+        user_sidebar_hidden_items: [...adminSettingsStore.userSidebarHiddenItems],
+      };
+    }
     for (const [key, value] of Object.entries(updated)) {
       if (key === "openai_fast_policy_settings") continue;
       if (value !== null && value !== undefined) {
@@ -12990,6 +13009,8 @@ async function saveSettings() {
       }
     }
     form.smart_ops_hidden_menu_items = [...adminSettingsStore.smartOpsHiddenMenuItems];
+    form.admin_sidebar_hidden_items = [...adminSettingsStore.adminSidebarHiddenItems];
+    form.user_sidebar_hidden_items = [...adminSettingsStore.userSidebarHiddenItems];
     if (updated.openai_oauth_scheduling_rate_multiplier === null) {
       form.openai_oauth_scheduling_rate_multiplier = null;
     }

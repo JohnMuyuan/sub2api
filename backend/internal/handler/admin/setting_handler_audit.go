@@ -39,6 +39,12 @@ func diffSettings(before *service.SystemSettings, after *service.SystemSettings,
 	if !reflect.DeepEqual(before.SmartOpsHiddenMenuItems, after.SmartOpsHiddenMenuItems) {
 		changed = append(changed, "smart_ops_hidden_menu_items")
 	}
+	if !reflect.DeepEqual(before.AdminSidebarHiddenItems, after.AdminSidebarHiddenItems) {
+		changed = append(changed, service.SettingKeyAdminSidebarHiddenItems)
+	}
+	if !reflect.DeepEqual(before.UserSidebarHiddenItems, after.UserSidebarHiddenItems) {
+		changed = append(changed, service.SettingKeyUserSidebarHiddenItems)
+	}
 	if before.RequestCaptureEnabled != after.RequestCaptureEnabled {
 		changed = append(changed, "request_capture_enabled")
 	}

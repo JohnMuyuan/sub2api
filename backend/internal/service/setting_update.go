@@ -759,6 +759,16 @@ func (s *SettingService) buildSystemSettingsUpdates(ctx context.Context, setting
 		return nil, fmt.Errorf("marshal smart ops hidden menu items: %w", err)
 	}
 	updates[SettingKeySmartOpsHiddenMenuItems] = string(hiddenMenuItems)
+	adminHiddenMenuItems, err := json.Marshal(NormalizeAdminSidebarHiddenItems(settings.AdminSidebarHiddenItems))
+	if err != nil {
+		return nil, fmt.Errorf("marshal admin sidebar hidden menu items: %w", err)
+	}
+	updates[SettingKeyAdminSidebarHiddenItems] = string(adminHiddenMenuItems)
+	userHiddenMenuItems, err := json.Marshal(NormalizeUserSidebarHiddenItems(settings.UserSidebarHiddenItems))
+	if err != nil {
+		return nil, fmt.Errorf("marshal user sidebar hidden menu items: %w", err)
+	}
+	updates[SettingKeyUserSidebarHiddenItems] = string(userHiddenMenuItems)
 	updates[SettingKeyRequestCaptureEnabled] = strconv.FormatBool(captureConfig.Enabled)
 	updates[SettingKeyRequestCaptureQuotaMiB] = strconv.FormatInt(captureConfig.QuotaMiB, 10)
 	updates[SettingKeyRequestCaptureRetentionDays] = strconv.Itoa(captureConfig.RetentionDays)

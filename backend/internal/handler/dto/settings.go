@@ -429,6 +429,8 @@ type SystemSettings struct {
 	ExcelBPSImageTTLMinutes               int    `json:"excel_bps_image_ttl_minutes"`
 
 	SmartOpsHiddenMenuItems []string `json:"smart_ops_hidden_menu_items"`
+	AdminSidebarHiddenItems []string `json:"admin_sidebar_hidden_items"`
+	UserSidebarHiddenItems  []string `json:"user_sidebar_hidden_items"`
 }
 
 type DefaultSubscriptionSetting struct {
@@ -479,6 +481,7 @@ type PublicSettings struct {
 	TablePageSizeOptions                []int                    `json:"table_page_size_options"`
 	CustomMenuItems                     []CustomMenuItem         `json:"custom_menu_items"`
 	CustomEndpoints                     []CustomEndpoint         `json:"custom_endpoints"`
+	UserSidebarHiddenItems              []string                 `json:"user_sidebar_hidden_items"`
 	QQOAuthEnabled                      bool                     `json:"qq_oauth_enabled"`
 	DingTalkOAuthEnabled                bool                     `json:"dingtalk_oauth_enabled"`
 	LinuxDoOAuthEnabled                 bool                     `json:"linuxdo_oauth_enabled"`
