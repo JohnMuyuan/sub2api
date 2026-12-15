@@ -11,7 +11,7 @@
         <p>{{ t(error) }} <span v-if="stats">{{ t('dashboard.retainedSnapshot') }}</span></p>
         <button class="btn btn-secondary" :disabled="loading" @click="refresh(true)">{{ t('dashboard.retryLoad') }}</button>
       </div>
-      <UserDashboardStats v-if="stats" :stats="stats" :balance="user?.balance || 0" :is-simple="authStore.isSimpleMode" :is-admin="authStore.isAdmin" :platform-quotas="quotas" />
+      <UserDashboardStats v-if="stats" :stats="stats" :balance="user?.balance || 0" :is-simple="authStore.isSimpleMode" :platform-quotas="quotas" />
       <div v-if="quotaError" role="alert" class="card flex flex-wrap items-center justify-between gap-3 p-4" data-testid="quota-error">
         <p>{{ t('dashboard.quotaLoadError') }}</p>
         <button class="btn btn-secondary" :disabled="loadingQuotas" @click="loadQuotas()">{{ t('dashboard.retryLoad') }}</button>

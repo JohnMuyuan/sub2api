@@ -90,7 +90,6 @@ export default {
 	    availableBalance: 'Available balance',
 	    frozenBalance: 'Frozen balance',
 	    totalBalance: 'Total balance',
-	    unlimitedQuota: 'Unlimited',
 	    available: 'Available',
     copiedToClipboard: 'Copied to clipboard',
     copied: 'Copied',

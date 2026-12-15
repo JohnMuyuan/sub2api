@@ -1544,24 +1544,16 @@ func (s *adminServiceImpl) AdminUpdateAPIKeySettings(ctx context.Context, keyID 
 		if group.Status != StatusActive {
 			return nil, infraerrors.BadRequest("GROUP_NOT_ACTIVE", "target group is not active")
 		}
-		// 订阅类型分组：管理员账号免订阅，普通用户须持有该分组的有效订阅才可绑定
+		// 订阅类型分组：用户须持有该分组的有效订阅才可绑定
 		if group.IsSubscriptionType() {
-			isAdminOwner := apiKey.User != nil && apiKey.User.IsAdmin()
-			if !isAdminOwner && s.userRepo != nil {
-				if owner, ownerErr := s.userRepo.GetByID(ctx, apiKey.UserID); ownerErr == nil && owner != nil && owner.IsAdmin() {
-					isAdminOwner = true
-				}
+			if s.userSubRepo == nil {
+				return nil, infraerrors.InternalServer("SUBSCRIPTION_REPOSITORY_UNAVAILABLE", "subscription repository is not configured")
 			}
-			if !isAdminOwner {
-				if s.userSubRepo == nil {
-					return nil, infraerrors.InternalServer("SUBSCRIPTION_REPOSITORY_UNAVAILABLE", "subscription repository is not configured")
+			if _, err := s.userSubRepo.GetActiveByUserIDAndGroupID(ctx, apiKey.UserID, *groupID); err != nil {
+				if errors.Is(err, ErrSubscriptionNotFound) {
+					return nil, infraerrors.BadRequest("SUBSCRIPTION_REQUIRED", "user does not have an active subscription for this group")
 				}
-				if _, err := s.userSubRepo.GetActiveByUserIDAndGroupID(ctx, apiKey.UserID, *groupID); err != nil {
-					if errors.Is(err, ErrSubscriptionNotFound) {
-						return nil, infraerrors.BadRequest("SUBSCRIPTION_REQUIRED", "user does not have an active subscription for this group")
-					}
-					return nil, err
-				}
+				return nil, err
 			}
 		}
 

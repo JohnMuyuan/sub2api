@@ -788,25 +788,23 @@ func (s *BillingCacheService) CheckBillingEligibility(ctx context.Context, user 
 		return ErrBillingServiceUnavailable
 	}
 
-	// 判断计费模式（管理员豁免余额、订阅与平台配额限制，保留 Key 级限额与 RPM 检查）
-	if user == nil || !user.IsAdmin() {
-		isSubscriptionMode := group != nil && group.IsSubscriptionType() && subscription != nil
+	// 判断计费模式
+	isSubscriptionMode := group != nil && group.IsSubscriptionType() && subscription != nil
 
-		if isSubscriptionMode {
-			if err := s.checkSubscriptionEligibility(ctx, user.ID, group, subscription); err != nil {
-				return err
-			}
-		} else {
-			if err := s.checkBalanceEligibility(ctx, user, apiKey); err != nil {
-				return err
-			}
+	if isSubscriptionMode {
+		if err := s.checkSubscriptionEligibility(ctx, user.ID, group, subscription); err != nil {
+			return err
 		}
+	} else {
+		if err := s.checkBalanceEligibility(ctx, user, apiKey); err != nil {
+			return err
+		}
+	}
 
-		// user × platform quota 仅在 standard（余额）模式生效；订阅模式与团队钱包豁免
-		if user != nil && user.Team == nil && !isSubscriptionMode {
-			if err := s.checkUserPlatformQuotaEligibility(ctx, user.ID, platform); err != nil {
-				return err
-			}
+	// user × platform quota 仅在 standard（余额）模式生效；订阅模式豁免
+	if user.Team == nil && !isSubscriptionMode {
+		if err := s.checkUserPlatformQuotaEligibility(ctx, user.ID, platform); err != nil {
+			return err
 		}
 	}
 
@@ -838,18 +836,6 @@ func (s *BillingCacheService) ReserveFixedCharge(ctx context.Context, user *User
 	}
 	if s.cfg != nil && s.cfg.RunMode == config.RunModeSimple {
 		return nil, nil
-	}
-	if user.IsAdmin() {
-		var res *InflightReservation
-		var apiKeyPending float64
-		if apiKey != nil && (apiKey.Quota > 0 || apiKey.HasRateLimits()) {
-			res, apiKeyPending = s.reserveInflightScope(ctx, nil, user.ID, inflightAPIKeyScope(apiKey.ID), amount)
-			if err := s.checkFixedChargeAPIKey(ctx, apiKey, amount+apiKeyPending); err != nil {
-				res.Release()
-				return nil, err
-			}
-		}
-		return res, nil
 	}
 	subscriptionBill := group != nil && group.IsSubscriptionType() && subscription != nil
 	if apiKey != nil && apiKey.TeamID != nil {

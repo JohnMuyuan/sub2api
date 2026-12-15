@@ -317,7 +317,7 @@ func (s *BillingCacheService) reserveInflight(ctx context.Context, user *User, g
 		user = &copy
 	}
 	cfg, ok := s.inflightReservationConfig()
-	if !ok || user == nil || user.IsAdmin() {
+	if !ok || user == nil {
 		return nil, nil
 	}
 	if group != nil && group.IsSubscriptionType() && subscription != nil {

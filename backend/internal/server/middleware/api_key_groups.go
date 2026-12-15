@@ -152,7 +152,7 @@ func selectAPIKeyRequestGroup(c *gin.Context, keys *service.APIKeyService, subsc
 	}
 	canRecoverBalance := false
 	var needsRecovery bool
-	if checkBilling && key.User != nil && !key.User.IsAdmin() {
+	if checkBilling && key.User != nil {
 		balance, readErr := keys.GroupSelectionBalance(c.Request.Context(), key)
 		if readErr != nil {
 			return nil, infraerrors.ServiceUnavailable("BILLING_SERVICE_ERROR", "Balance unavailable")

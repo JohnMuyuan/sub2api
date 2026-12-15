@@ -530,11 +530,8 @@ func (s *APIKeyService) canUserBindGroup(ctx context.Context, user *User, group 
 		_, ok := groups[group.ID]
 		return ok && !group.IsSubscriptionType() && user.CanBindGroup(group.ID, group.IsExclusive)
 	}
-	// 订阅类型分组：管理员免订阅，普通用户需要有效订阅
+	// 订阅类型分组：需要有效订阅
 	if group.IsSubscriptionType() {
-		if user != nil && user.IsAdmin() {
-			return true
-		}
 		if s.userSubRepo == nil {
 			return false
 		}
@@ -1328,11 +1325,8 @@ func (s *APIKeyService) GetAvailableGroups(ctx context.Context, userID int64) ([
 
 // canUserBindGroupInternal 内部方法，检查用户是否可以绑定分组（使用预加载的订阅数据）
 func (s *APIKeyService) canUserBindGroupInternal(user *User, group *Group, subscribedGroupIDs map[int64]bool) bool {
-	// 订阅类型分组：管理员免订阅，普通用户需要有效订阅
+	// 订阅类型分组：需要有效订阅
 	if group.IsSubscriptionType() {
-		if user != nil && user.IsAdmin() {
-			return true
-		}
 		return subscribedGroupIDs[group.ID]
 	}
 	// 标准类型分组：使用原有逻辑

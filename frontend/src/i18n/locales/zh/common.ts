@@ -90,7 +90,6 @@ export default {
 	    availableBalance: '可用余额',
 	    frozenBalance: '冻结金额',
 	    totalBalance: '总余额',
-	    unlimitedQuota: '无限额度',
 	    available: '可用',
     copiedToClipboard: '已复制到剪贴板',
     copied: '已复制',

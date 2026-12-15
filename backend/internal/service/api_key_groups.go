@@ -205,20 +205,18 @@ func (s *APIKeyService) ModelListingGroups(ctx context.Context, key *APIKey, acc
 			continue
 		}
 		if group.IsSubscriptionType() {
-			if !key.User.IsAdmin() {
-				if s.userSubRepo == nil {
-					return nil, infraerrors.ServiceUnavailable("MODEL_LISTING_UNAVAILABLE", "Subscription authorization is unavailable")
-				}
-				sub, err := s.userSubRepo.GetActiveByUserIDAndGroupID(ctx, key.UserID, id)
-				if errors.Is(err, ErrSubscriptionNotFound) || errors.Is(err, ErrSubscriptionExpired) {
-					continue
-				}
-				if err != nil {
-					return nil, err
-				}
-				if sub == nil || !sub.IsActive() {
-					continue
-				}
+			if s.userSubRepo == nil {
+				return nil, infraerrors.ServiceUnavailable("MODEL_LISTING_UNAVAILABLE", "Subscription authorization is unavailable")
+			}
+			sub, err := s.userSubRepo.GetActiveByUserIDAndGroupID(ctx, key.UserID, id)
+			if errors.Is(err, ErrSubscriptionNotFound) || errors.Is(err, ErrSubscriptionExpired) {
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
+			if sub == nil || !sub.IsActive() {
+				continue
 			}
 		} else if !key.User.CanBindGroup(id, group.IsExclusive) {
 			continue
@@ -270,25 +268,23 @@ func (s *APIKeyService) SelectRequestGroup(ctx context.Context, key *APIKey, mod
 			continue
 		}
 		if group.IsSubscriptionType() {
-			if key.User == nil || !key.User.IsAdmin() {
-				if s.userSubRepo == nil {
-					continue
+			if s.userSubRepo == nil {
+				continue
+			}
+			sub, subErr := s.userSubRepo.GetActiveByUserIDAndGroupID(ctx, key.UserID, id)
+			if subErr != nil {
+				if !errors.Is(subErr, ErrSubscriptionNotFound) && !errors.Is(subErr, ErrSubscriptionExpired) {
+					return nil, subErr
 				}
-				sub, subErr := s.userSubRepo.GetActiveByUserIDAndGroupID(ctx, key.UserID, id)
-				if subErr != nil {
-					if !errors.Is(subErr, ErrSubscriptionNotFound) && !errors.Is(subErr, ErrSubscriptionExpired) {
-						return nil, subErr
-					}
+				continue
+			}
+			if checkBilling && subscriptions != nil {
+				// Validation adjusts expired windows in memory; normal auth performs
+				// authoritative maintenance after the group is selected.
+				copySub := *sub
+				if _, subErr := subscriptions.ValidateAndCheckLimits(&copySub, group); subErr != nil {
+					lastErr = subErr
 					continue
-				}
-				if checkBilling && subscriptions != nil {
-					// Validation adjusts expired windows in memory; normal auth performs
-					// authoritative maintenance after the group is selected.
-					copySub := *sub
-					if _, subErr := subscriptions.ValidateAndCheckLimits(&copySub, group); subErr != nil {
-						lastErr = subErr
-						continue
-					}
 				}
 			}
 		} else {

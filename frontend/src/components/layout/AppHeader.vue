@@ -63,7 +63,7 @@
         <!-- Balance Display -->
         <div
           v-if="user"
-          :tabindex="authStore.isAdmin ? undefined : 0"
+          tabindex="0"
           class="group relative hidden items-center gap-2 rounded-xl bg-primary-50 px-3 py-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 dark:bg-primary-900/20 sm:flex"
         >
           <svg
@@ -80,16 +80,15 @@
             />
           </svg>
           <span class="text-sm font-semibold text-primary-700 dark:text-primary-300">
-            {{ authStore.isAdmin ? `∞ ${t('common.unlimitedQuota')}` : formatHeaderMoney(availableBalance) }}
+            {{ formatHeaderMoney(availableBalance) }}
           </span>
           <span
-            v-if="!authStore.isAdmin && frozenBalance > 0"
+            v-if="frozenBalance > 0"
             class="rounded-full bg-amber-100 px-1.5 py-0.5 text-xs font-medium text-amber-700 dark:bg-amber-900/40 dark:text-amber-200"
           >
             {{ balanceFrozenLabel }}
           </span>
           <div
-            v-if="!authStore.isAdmin"
             class="pointer-events-none absolute right-0 top-full mt-2 hidden w-56 rounded-lg border border-gray-200 bg-white p-3 text-xs shadow-lg group-hover:block group-focus-within:block dark:border-dark-700 dark:bg-dark-800"
           >
             <div class="flex items-center justify-between">
@@ -174,9 +173,9 @@
                   {{ t('common.balance') }}
                 </div>
                 <div class="text-sm font-semibold text-primary-600 dark:text-primary-400">
-                  {{ authStore.isAdmin ? `∞ ${t('common.unlimitedQuota')}` : formatHeaderMoney(availableBalance) }}
+                  {{ formatHeaderMoney(availableBalance) }}
                 </div>
-                <div v-if="!authStore.isAdmin && frozenBalance > 0" class="mt-1 text-xs text-amber-600 dark:text-amber-300">
+                <div v-if="frozenBalance > 0" class="mt-1 text-xs text-amber-600 dark:text-amber-300">
                   {{ balanceFrozenText }} {{ formatHeaderMoney(frozenBalance) }}
                 </div>
               </div>

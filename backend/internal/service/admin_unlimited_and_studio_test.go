@@ -20,43 +20,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestAdminUnlimitedBalanceAndBillingCommand(t *testing.T) {
-	cfg := &config.Config{}
-	billing := NewBillingCacheService(nil, nil, nil, nil, nil, nil, cfg, nil)
-	defer billing.Stop()
-
-	adminUser := &User{ID: 1, Role: RoleAdmin, Status: StatusActive, Balance: 0}
-	apiKey := &APIKey{ID: 10, UserID: 1, Status: StatusActive, Quota: 50, User: adminUser}
-	group := &Group{ID: 2, Name: "pro", Platform: PlatformOpenAI, Status: StatusActive, RateMultiplier: 1}
-
-	err := billing.CheckBillingEligibility(context.Background(), adminUser, apiKey, group, nil, PlatformOpenAI)
-	require.NoError(t, err)
-
-	subGroup := &Group{ID: 3, Name: "sub", Platform: PlatformAnthropic, Status: StatusActive, SubscriptionType: SubscriptionTypeSubscription}
-	err = billing.CheckBillingEligibility(context.Background(), adminUser, apiKey, subGroup, nil, PlatformAnthropic)
-	require.NoError(t, err)
-
-	cmd := buildUsageBillingCommand("req-admin-1", &UsageLog{Model: "gpt-image-1.5"}, &postUsageBillingParams{
-		Cost:                  &CostBreakdown{TotalCost: 0.4, ActualCost: 0.4},
-		User:                  adminUser,
-		APIKey:                apiKey,
-		Account:               &Account{ID: 5, Type: AccountTypeAPIKey},
-		Platform:              PlatformOpenAI,
-		AccountRateMultiplier: 1,
-		APIKeyService:         noopQuotaUpdater{},
-	})
-	require.NotNil(t, cmd)
-	require.Equal(t, 0.0, cmd.BalanceCost)
-	require.Equal(t, 0.0, cmd.SubscriptionCost)
-	require.Equal(t, 0.0, cmd.PlatformQuotaCost)
-	require.Equal(t, 0.4, cmd.APIKeyQuotaCost)
-}
-
-type noopQuotaUpdater struct{}
-
-func (noopQuotaUpdater) UpdateQuotaUsed(context.Context, int64, float64) error     { return nil }
-func (noopQuotaUpdater) UpdateRateLimitUsage(context.Context, int64, float64) error { return nil }
-
 func TestAdminImageStudioAssetLifecycleAndGeminiPayload(t *testing.T) {
 	dir := t.TempDir()
 	cfg := &config.Config{}
