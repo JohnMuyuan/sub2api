@@ -3,15 +3,14 @@ package service
 import (
 	"context"
 	"fmt"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
-const (
-	tgPageSize      = 8
-	tgGalleryPerPg  = 5
-)
+const tgPageSize = 8
 
 func (s *TelegramMediaBotService) canAccessSession(st *tgChatState, chatType string, isAdmin bool, sessionID int64) bool {
 	if isAdmin && chatType == "private" {
@@ -28,6 +27,7 @@ func (s *TelegramMediaBotService) handleCallback(ctx context.Context, client *tg
 	chatID := cb.Message.Chat.ID
 	chatType := cb.Message.Chat.Type
 	msgID := cb.Message.MessageID
+	isMedia := cb.Message.hasMedia()
 	userID := cb.From.ID
 	cfg := s.currentConfig()
 	isAdmin := s.isAdminUser(cfg, userID)
@@ -43,6 +43,9 @@ func (s *TelegramMediaBotService) handleCallback(ctx context.Context, client *tg
 	}
 
 	switch parts[1] {
+	case "nop":
+		client.answerCallback(ctx, cb.ID, "", false)
+
 	case "s":
 		sub := "m"
 		if len(parts) >= 3 {
@@ -52,7 +55,7 @@ func (s *TelegramMediaBotService) handleCallback(ctx context.Context, client *tg
 		if len(parts) >= 4 {
 			page, _ = strconv.Atoi(parts[3])
 		}
-		s.handleSettingsNav(ctx, client, cb, chatID, msgID, isAdmin, sub, page)
+		s.handleSettingsNav(ctx, client, cb, chatID, msgID, isMedia, isAdmin, sub, page)
 
 	case "set":
 		if len(parts) < 4 {
@@ -61,16 +64,11 @@ func (s *TelegramMediaBotService) handleCallback(ctx context.Context, client *tg
 		}
 		field := parts[2]
 		val := strings.Join(parts[3:], ":")
-		s.handleSettingsSet(ctx, client, cb, chatID, msgID, isAdmin, field, val)
+		s.handleSettingsSet(ctx, client, cb, chatID, msgID, isMedia, isAdmin, field, val)
 
 	case "new":
-		st := s.getChatState(ctx, chatID)
-		st.ActiveSessionID = 0
-		st.StagedRefs = nil
-		s.saveChatState(ctx, chatID, st)
 		client.answerCallback(ctx, cb.ID, "已开启新会话", false)
-		text, kb := s.renderSettingsMain(ctx, chatID, isAdmin)
-		_ = client.editMessageText(ctx, chatID, msgID, text, kb)
+		s.startNewSession(ctx, client, chatID, 0, msgID, isMedia)
 
 	case "clrref":
 		st := s.getChatState(ctx, chatID)
@@ -78,8 +76,12 @@ func (s *TelegramMediaBotService) handleCallback(ctx context.Context, client *tg
 		st.PresetKeys = nil
 		s.saveChatState(ctx, chatID, st)
 		client.answerCallback(ctx, cb.ID, "已清空参考图", false)
+		if len(parts) >= 3 && parts[2] == "r" {
+			s.showRefsPanel(ctx, client, chatID, msgID, 0, isMedia, isAdmin, 0)
+			return
+		}
 		text, kb := s.renderSettingsMain(ctx, chatID, isAdmin)
-		_ = client.editMessageText(ctx, chatID, msgID, text, kb)
+		s.replacePanelWithText(ctx, client, chatID, msgID, 0, isMedia, text, kb)
 
 	case "c":
 		if len(parts) < 3 {
@@ -128,12 +130,27 @@ func (s *TelegramMediaBotService) handleCallback(ctx context.Context, client *tg
 
 	case "pr":
 		page := 0
+		mode := ""
+		captionOnly := false
 		if len(parts) >= 3 {
 			page, _ = strconv.Atoi(parts[2])
 		}
-		text, kb := s.renderPresetsPanel(ctx, chatID, isAdmin, page)
-		_ = client.editMessageText(ctx, chatID, msgID, text, kb)
+		if len(parts) >= 4 {
+			mode = parts[3]
+		}
+		if len(parts) >= 5 && parts[4] == "c" {
+			captionOnly = true
+		}
+		if mode == "d" && !isAdmin {
+			client.answerCallback(ctx, cb.ID, "仅管理员可删除预设", true)
+			return
+		}
 		client.answerCallback(ctx, cb.ID, "", false)
+		if captionOnly {
+			s.refreshPresetsMeta(ctx, client, chatID, msgID, isMedia, isAdmin, page, mode)
+		} else {
+			s.showPresetsPanel(ctx, client, chatID, msgID, 0, isMedia, isAdmin, page, mode)
+		}
 
 	case "pt":
 		if len(parts) < 3 {
@@ -144,7 +161,27 @@ func (s *TelegramMediaBotService) handleCallback(ctx context.Context, client *tg
 		if len(parts) >= 4 {
 			page, _ = strconv.Atoi(parts[3])
 		}
-		s.handleTogglePresetCallback(ctx, client, cb, chatID, msgID, isAdmin, presetID, page)
+		inDetail := len(parts) >= 5 && parts[4] == "i"
+		s.handleTogglePresetCallback(ctx, client, cb, chatID, msgID, isMedia, isAdmin, presetID, page, inDetail)
+
+	case "pi":
+		if len(parts) < 3 {
+			return
+		}
+		presetID, _ := strconv.ParseInt(parts[2], 10, 64)
+		page := 0
+		if len(parts) >= 4 {
+			page, _ = strconv.Atoi(parts[3])
+		}
+		client.answerCallback(ctx, cb.ID, "", false)
+		s.showPresetDetail(ctx, client, chatID, msgID, 0, isMedia, isAdmin, presetID, page)
+
+	case "po":
+		if len(parts) < 3 {
+			return
+		}
+		presetID, _ := strconv.ParseInt(parts[2], 10, 64)
+		s.handlePresetOriginalCallback(ctx, client, cb, chatID, msgID, isAdmin, presetID)
 
 	case "pd":
 		if len(parts) < 3 {
@@ -155,64 +192,64 @@ func (s *TelegramMediaBotService) handleCallback(ctx context.Context, client *tg
 		if len(parts) >= 4 {
 			page, _ = strconv.Atoi(parts[3])
 		}
-		if !isAdmin {
-			client.answerCallback(ctx, cb.ID, "仅管理员可删除预设", true)
-			return
-		}
-		if err := s.studioSvc.DeletePreset(ctx, presetID); err != nil {
-			client.answerCallback(ctx, cb.ID, "删除失败", true)
-			return
-		}
-		client.answerCallback(ctx, cb.ID, "预设已删除", false)
-		text, kb := s.renderPresetsPanel(ctx, chatID, isAdmin, page)
-		_ = client.editMessageText(ctx, chatID, msgID, text, kb)
+		fromDetail := len(parts) >= 5 && parts[4] == "i"
+		s.handleDeletePresetCallback(ctx, client, cb, chatID, msgID, isMedia, isAdmin, presetID, page, fromDetail)
 
-	case "ss":
+	case "rf":
 		page := 0
 		if len(parts) >= 3 {
 			page, _ = strconv.Atoi(parts[2])
 		}
-		text, kb := s.renderSessionsPanel(ctx, chatID, chatType, isAdmin, page)
-		_ = client.editMessageText(ctx, chatID, msgID, text, kb)
 		client.answerCallback(ctx, cb.ID, "", false)
+		s.showRefsPanel(ctx, client, chatID, msgID, 0, isMedia, isAdmin, page)
+
+	case "rfd":
+		if len(parts) < 5 {
+			return
+		}
+		kind := parts[2]
+		idx, _ := strconv.Atoi(parts[3])
+		page, _ := strconv.Atoi(parts[4])
+		s.handleRemoveRefCallback(ctx, client, cb, chatID, msgID, isMedia, isAdmin, kind, idx, page)
+
+	case "ss":
+		page := 0
+		delMode := false
+		captionOnly := false
+		if len(parts) >= 3 {
+			page, _ = strconv.Atoi(parts[2])
+		}
+		if len(parts) >= 4 && parts[3] == "d" {
+			delMode = true
+		}
+		if len(parts) >= 5 && parts[4] == "c" {
+			captionOnly = true
+		}
+		client.answerCallback(ctx, cb.ID, "", false)
+		if captionOnly {
+			s.refreshSessionsMeta(ctx, client, chatID, msgID, isMedia, chatType, isAdmin, page, delMode)
+		} else {
+			s.showSessionsPanel(ctx, client, chatID, msgID, 0, isMedia, chatType, isAdmin, page, delMode)
+		}
 
 	case "su":
 		if len(parts) < 3 {
 			return
 		}
 		sid, _ := strconv.ParseInt(parts[2], 10, 64)
-		st := s.getChatState(ctx, chatID)
-		if !s.canAccessSession(st, chatType, isAdmin, sid) {
-			client.answerCallback(ctx, cb.ID, "无权访问该会话", true)
+		keepPanel := len(parts) >= 4 && parts[3] == "k"
+		s.handleSwitchSessionCallback(ctx, client, cb, chatID, chatType, msgID, isAdmin, sid, keepPanel)
+
+	case "sh":
+		if len(parts) < 3 {
 			return
 		}
-		detail, err := s.studioSvc.GetSessionDetail(ctx, sid)
-		if err != nil || detail == nil || detail.Session == nil {
-			client.answerCallback(ctx, cb.ID, "会话不存在", true)
-			return
+		sid, _ := strconv.ParseInt(parts[2], 10, 64)
+		offset := 0
+		if len(parts) >= 4 {
+			offset, _ = strconv.Atoi(parts[3])
 		}
-		s.trackSession(st, detail.Session.ID)
-		st.MediaType = normalizeStudioMediaType(detail.Session.MediaType)
-		if detail.Session.Duration > 0 {
-			st.VideoDuration = detail.Session.Duration
-		}
-		if detail.Session.AspectRatio != "" {
-			st.AspectRatio = detail.Session.AspectRatio
-		}
-		if detail.Session.ImageSize != "" {
-			st.ImageSize = detail.Session.ImageSize
-		}
-		st.MultiTurn = detail.Session.MultiTurn
-		if detail.Session.Model != "" {
-			if isAdmin || len(cfg.AllowedModels) == 0 || slices.Contains(cfg.AllowedModels, detail.Session.Model) {
-				st.Model = detail.Session.Model
-				st.CustomModel = ""
-			}
-		}
-		s.saveChatState(ctx, chatID, st)
-		client.answerCallback(ctx, cb.ID, "已切换会话", false)
-		text, kb := s.renderSettingsMain(ctx, chatID, isAdmin)
-		_ = client.editMessageText(ctx, chatID, msgID, text, kb)
+		s.handleLoadHistoryCallback(ctx, client, cb, chatID, chatType, isAdmin, sid, offset)
 
 	case "sd":
 		if len(parts) < 3 {
@@ -223,32 +260,31 @@ func (s *TelegramMediaBotService) handleCallback(ctx context.Context, client *tg
 		if len(parts) >= 4 {
 			page, _ = strconv.Atoi(parts[3])
 		}
-		st := s.getChatState(ctx, chatID)
-		if !s.canAccessSession(st, chatType, isAdmin, sid) {
-			client.answerCallback(ctx, cb.ID, "无权删除该会话", true)
-			return
-		}
-		if err := s.studioSvc.DeleteSession(ctx, sid); err != nil {
-			client.answerCallback(ctx, cb.ID, "删除失败", true)
-			return
-		}
-		if st.ActiveSessionID == sid {
-			st.ActiveSessionID = 0
-		}
-		st.SessionIDs = removeInt64(st.SessionIDs, sid)
-		s.saveChatState(ctx, chatID, st)
-		client.answerCallback(ctx, cb.ID, "会话已删除", false)
-		text, kb := s.renderSessionsPanel(ctx, chatID, chatType, isAdmin, page)
-		_ = client.editMessageText(ctx, chatID, msgID, text, kb)
+		s.handleDeleteSessionCallback(ctx, client, cb, chatID, chatType, msgID, isMedia, isAdmin, sid, page)
 
 	case "g":
 		page := 0
 		if len(parts) >= 3 {
 			page, _ = strconv.Atoi(parts[2])
 		}
-		text, kb := s.renderGalleryPanel(ctx, chatID, chatType, isAdmin, page)
-		_ = client.editMessageText(ctx, chatID, msgID, text, kb)
 		client.answerCallback(ctx, cb.ID, "", false)
+		s.showGalleryPanel(ctx, client, chatID, msgID, 0, isMedia, chatType, isAdmin, page)
+
+	case "gi":
+		if len(parts) < 3 {
+			return
+		}
+		pos, _ := strconv.Atoi(parts[2])
+		client.answerCallback(ctx, cb.ID, "", false)
+		s.showGalleryDetail(ctx, client, chatID, msgID, 0, isMedia, chatType, isAdmin, pos)
+
+	case "gd":
+		if len(parts) < 4 {
+			return
+		}
+		turnID, _ := strconv.ParseInt(parts[2], 10, 64)
+		pos, _ := strconv.Atoi(parts[3])
+		s.handleGalleryDeleteCallback(ctx, client, cb, chatID, chatType, msgID, isMedia, isAdmin, turnID, pos)
 
 	case "gp":
 		if len(parts) < 4 {
@@ -256,14 +292,14 @@ func (s *TelegramMediaBotService) handleCallback(ctx context.Context, client *tg
 		}
 		turnID, _ := strconv.ParseInt(parts[2], 10, 64)
 		idx, _ := strconv.Atoi(parts[3])
-		s.handleGalleryPreviewCallback(ctx, client, cb, chatID, chatType, msgID, isAdmin, turnID, idx)
+		s.handleGalleryLegacyPreview(ctx, client, cb, chatID, chatType, msgID, isAdmin, turnID, idx)
 
 	default:
 		client.answerCallback(ctx, cb.ID, "", false)
 	}
 }
 
-func (s *TelegramMediaBotService) handleSettingsNav(ctx context.Context, client *tgClient, cb *tgCallbackQuery, chatID, msgID int64, isAdmin bool, sub string, page int) {
+func (s *TelegramMediaBotService) handleSettingsNav(ctx context.Context, client *tgClient, cb *tgCallbackQuery, chatID, msgID int64, isMedia, isAdmin bool, sub string, page int) {
 	var text string
 	var kb *tgInlineKeyboard
 	switch sub {
@@ -290,11 +326,11 @@ func (s *TelegramMediaBotService) handleSettingsNav(ctx context.Context, client 
 	default:
 		text, kb = s.renderSettingsMain(ctx, chatID, isAdmin)
 	}
-	_ = client.editMessageText(ctx, chatID, msgID, text, kb)
+	s.replacePanelWithText(ctx, client, chatID, msgID, 0, isMedia, text, kb)
 	client.answerCallback(ctx, cb.ID, "", false)
 }
 
-func (s *TelegramMediaBotService) handleSettingsSet(ctx context.Context, client *tgClient, cb *tgCallbackQuery, chatID, msgID int64, isAdmin bool, field, val string) {
+func (s *TelegramMediaBotService) handleSettingsSet(ctx context.Context, client *tgClient, cb *tgCallbackQuery, chatID, msgID int64, isMedia, isAdmin bool, field, val string) {
 	st := s.getChatState(ctx, chatID)
 	switch field {
 	case "mode":
@@ -373,7 +409,7 @@ func (s *TelegramMediaBotService) handleSettingsSet(ctx context.Context, client 
 	}
 	s.saveChatState(ctx, chatID, st)
 	text, kb := s.renderSettingsMain(ctx, chatID, isAdmin)
-	_ = client.editMessageText(ctx, chatID, msgID, text, kb)
+	s.replacePanelWithText(ctx, client, chatID, msgID, 0, isMedia, text, kb)
 	client.answerCallback(ctx, cb.ID, "已更新", false)
 }
 
@@ -392,6 +428,11 @@ func (s *TelegramMediaBotService) renderSettingsMain(ctx context.Context, chatID
 	sessLabel := "新会话"
 	if st.ActiveSessionID > 0 {
 		sessLabel = fmt.Sprintf("#%d", st.ActiveSessionID)
+		if s.studioSvc != nil {
+			if detail, err := s.studioSvc.GetSessionDetail(ctx, st.ActiveSessionID); err == nil && detail != nil && detail.Session != nil {
+				sessLabel = fmt.Sprintf("#%d · %s", detail.Session.ID, tgCleanInlineText(tgSessionTitle(detail.Session), 20))
+			}
+		}
 	}
 	delLabel := map[string]string{
 		tgDeliveryPreview:  "预览图（附原图按钮）",
@@ -419,7 +460,7 @@ func (s *TelegramMediaBotService) renderSettingsMain(ctx context.Context, chatID
 		fmt.Fprintf(&b, "多轮改图：<b>%s</b>\n", mt)
 		fmt.Fprintf(&b, "回传方式：%s\n", delLabel)
 	}
-	fmt.Fprintf(&b, "当前会话：<code>%s</code>\n", sessLabel)
+	fmt.Fprintf(&b, "当前会话：<code>%s</code>\n", tgEsc(sessLabel))
 	fmt.Fprintf(&b, "参考图：暂存 <b>%d</b> 张 · 预设 <b>%d</b> 张\n", len(st.StagedRefs), len(st.PresetKeys))
 
 	rows := [][]tgInlineButton{
@@ -467,15 +508,25 @@ func (s *TelegramMediaBotService) renderSettingsMain(ctx context.Context, chatID
 		}
 		rows = append(rows, extraRow)
 	}
+	totalRefs := len(st.StagedRefs) + len(st.PresetKeys)
 	rows = append(rows, []tgInlineButton{
 		{Text: fmt.Sprintf("⭐ 预设(%d)", len(st.PresetKeys)), CallbackData: "tg:pr:0"},
-		{Text: "📂 会话", CallbackData: "tg:ss:0"},
-		{Text: "🖼️ 画廊", CallbackData: "tg:g:0"},
+		{Text: fmt.Sprintf("📎 参考图(%d)", totalRefs), CallbackData: "tg:rf:0"},
 	})
 	rows = append(rows, []tgInlineButton{
-		{Text: "🆕 新会话", CallbackData: "tg:new"},
-		{Text: "🗑️ 清参考图", CallbackData: "tg:clrref"},
+		{Text: "📂 历史会话", CallbackData: "tg:ss:0"},
+		{Text: "🖼️ 媒体画廊", CallbackData: "tg:g:0"},
 	})
+	if st.ActiveSessionID > 0 {
+		rows = append(rows, []tgInlineButton{
+			{Text: "📜 同步记录", CallbackData: fmt.Sprintf("tg:sh:%d:0", st.ActiveSessionID)},
+			{Text: "🆕 新会话", CallbackData: "tg:new"},
+		})
+	} else {
+		rows = append(rows, []tgInlineButton{
+			{Text: "🆕 新会话", CallbackData: "tg:new"},
+		})
+	}
 	return b.String(), &tgInlineKeyboard{InlineKeyboard: rows}
 }
 
@@ -634,175 +685,6 @@ func (s *TelegramMediaBotService) renderDeliveryPicker(ctx context.Context, chat
 	return "<b>📤 选择图片回传方式</b>", &tgInlineKeyboard{InlineKeyboard: rows}
 }
 
-func (s *TelegramMediaBotService) renderPresetsPanel(ctx context.Context, chatID int64, isAdmin bool, page int) (string, *tgInlineKeyboard) {
-	cfg := s.currentConfig()
-	if !isAdmin && !cfg.AllowUserPresets {
-		return "🔒 管理员未对非管理员开放预设参考图。", backToSettingsKB()
-	}
-	presets, err := s.studioSvc.ListPresets(ctx)
-	if err != nil {
-		return "❌ 加载预设失败：" + tgEsc(err.Error()), backToSettingsKB()
-	}
-	if len(presets) == 0 {
-		hint := "暂无预设参考图。"
-		if isAdmin {
-			hint += "\n管理员可回复任意图片发送 <code>/savepreset 名称</code> 添加。"
-		}
-		return hint, backToSettingsKB()
-	}
-	st := s.getChatState(ctx, chatID)
-	start, end, totalPages := tgPageBounds(len(presets), page, tgPageSize)
-	var rows [][]tgInlineButton
-	for _, p := range presets[start:end] {
-		sel := slices.Contains(st.PresetKeys, p.LocalKey)
-		row := []tgInlineButton{{Text: tgCheck(sel) + truncateStudioRunes(p.Name, 36), CallbackData: fmt.Sprintf("tg:pt:%d:%d", p.ID, page)}}
-		if isAdmin {
-			row = append(row, tgInlineButton{Text: "🗑️", CallbackData: fmt.Sprintf("tg:pd:%d:%d", p.ID, page)})
-		}
-		rows = append(rows, row)
-	}
-	rows = append(rows, tgPagerRow("tg:pr", page, totalPages)...)
-	rows = append(rows, []tgInlineButton{
-		{Text: "🗑️ 清空已选", CallbackData: "tg:clrref"},
-		{Text: "⬅️ 返回设置", CallbackData: "tg:s:m"},
-	})
-	return fmt.Sprintf("<b>⭐ 预设参考图</b>（已选 %d 张 · %d/%d）", len(st.PresetKeys), page+1, totalPages), &tgInlineKeyboard{InlineKeyboard: rows}
-}
-
-func (s *TelegramMediaBotService) handleTogglePresetCallback(ctx context.Context, client *tgClient, cb *tgCallbackQuery, chatID, msgID int64, isAdmin bool, presetID int64, page int) {
-	if !isAdmin && !s.currentConfig().AllowUserPresets {
-		client.answerCallback(ctx, cb.ID, "未开放预设", true)
-		return
-	}
-	presets, err := s.studioSvc.ListPresets(ctx)
-	if err != nil {
-		client.answerCallback(ctx, cb.ID, "加载失败", true)
-		return
-	}
-	var target *ImageStudioPreset
-	for _, p := range presets {
-		if p.ID == presetID {
-			target = p
-			break
-		}
-	}
-	if target == nil {
-		client.answerCallback(ctx, cb.ID, "预设不存在", true)
-		return
-	}
-	st := s.getChatState(ctx, chatID)
-	if slices.Contains(st.PresetKeys, target.LocalKey) {
-		st.PresetKeys = slices.DeleteFunc(st.PresetKeys, func(k string) bool { return k == target.LocalKey })
-		client.answerCallback(ctx, cb.ID, "已取消选用", false)
-	} else {
-		if len(st.PresetKeys)+len(st.StagedRefs) >= imageStudioMaxRefs {
-			client.answerCallback(ctx, cb.ID, fmt.Sprintf("最多附带 %d 张参考图", imageStudioMaxRefs), true)
-			return
-		}
-		st.PresetKeys = append(st.PresetKeys, target.LocalKey)
-		client.answerCallback(ctx, cb.ID, "已选用预设", false)
-	}
-	s.saveChatState(ctx, chatID, st)
-	text, kb := s.renderPresetsPanel(ctx, chatID, isAdmin, page)
-	_ = client.editMessageText(ctx, chatID, msgID, text, kb)
-}
-
-func (s *TelegramMediaBotService) renderSessionsPanel(ctx context.Context, chatID int64, chatType string, isAdmin bool, page int) (string, *tgInlineKeyboard) {
-	st := s.getChatState(ctx, chatID)
-	var list []*ImageStudioSession
-	if isAdmin && chatType == "private" {
-		if all, err := s.studioSvc.ListSessions(ctx, "", 50); err == nil {
-			list = all
-		}
-	} else {
-		for _, sid := range st.SessionIDs {
-			if detail, err := s.studioSvc.GetSessionDetail(ctx, sid); err == nil && detail != nil && detail.Session != nil {
-				list = append(list, detail.Session)
-			}
-		}
-	}
-	if len(list) == 0 {
-		return "暂无历史会话，直接发送提示词即可开始。", backToSettingsKB()
-	}
-	start, end, totalPages := tgPageBounds(len(list), page, tgPageSize)
-	var rows [][]tgInlineButton
-	for _, sess := range list[start:end] {
-		title := sess.Title
-		if title == "" {
-			title = fmt.Sprintf("会话 #%d", sess.ID)
-		}
-		icon := "🖼️"
-		if sess.MediaType == imageStudioMediaVideo {
-			icon = "🎬"
-		}
-		label := fmt.Sprintf("%s%s %s (%d)", tgCheck(st.ActiveSessionID == sess.ID), icon, title, sess.TurnCount)
-		rows = append(rows, []tgInlineButton{
-			{Text: truncateStudioRunes(label, 38), CallbackData: fmt.Sprintf("tg:su:%d", sess.ID)},
-			{Text: "🗑️", CallbackData: fmt.Sprintf("tg:sd:%d:%d", sess.ID, page)},
-		})
-	}
-	rows = append(rows, tgPagerRow("tg:ss", page, totalPages)...)
-	rows = append(rows, []tgInlineButton{
-		{Text: "🆕 新会话", CallbackData: "tg:new"},
-		{Text: "⬅️ 返回设置", CallbackData: "tg:s:m"},
-	})
-	return fmt.Sprintf("<b>📂 历史会话</b>（%d/%d）", page+1, totalPages), &tgInlineKeyboard{InlineKeyboard: rows}
-}
-
-func (s *TelegramMediaBotService) sendGalleryPage(ctx context.Context, client *tgClient, chatID, replyTo int64, chatType string, isAdmin bool, page int) {
-	text, kb := s.renderGalleryPanel(ctx, chatID, chatType, isAdmin, page)
-	_, _ = client.sendMessage(ctx, chatID, replyTo, text, kb)
-}
-
-func (s *TelegramMediaBotService) renderGalleryPanel(ctx context.Context, chatID int64, chatType string, isAdmin bool, page int) (string, *tgInlineKeyboard) {
-	st := s.getChatState(ctx, chatID)
-	all, _, err := s.studioSvc.ListGallery(ctx, "", 1, 100)
-	if err != nil {
-		return "❌ 加载画廊失败：" + tgEsc(err.Error()), backToSettingsKB()
-	}
-	filtered := make([]ImageStudioGalleryItem, 0, len(all))
-	for _, it := range all {
-		if s.canAccessSession(st, chatType, isAdmin, it.SessionID) {
-			filtered = append(filtered, it)
-		}
-	}
-	if len(filtered) == 0 {
-		return "暂无历史媒体记录。", backToSettingsKB()
-	}
-	start, end, totalPages := tgPageBounds(len(filtered), page, tgGalleryPerPg)
-	var b strings.Builder
-	fmt.Fprintf(&b, "<b>🖼️ 媒体画廊</b>（%d/%d，共 %d 条）\n\n", page+1, totalPages, len(filtered))
-	var rows [][]tgInlineButton
-	for i, it := range filtered[start:end] {
-		num := start + i + 1
-		icon := "🖼️"
-		if it.MediaType == imageStudioMediaVideo || isStudioVideoMime(it.Asset.MimeType) {
-			icon = "🎬"
-		}
-		fmt.Fprintf(&b, "%d. %s <code>%s</code> — %s\n", num, icon, tgEsc(it.Model), tgEsc(truncateStudioRunes(it.Prompt, 36)))
-		rows = append(rows, []tgInlineButton{
-			{Text: fmt.Sprintf("查看 #%d", num), CallbackData: fmt.Sprintf("tg:gp:%d:0", it.TurnID)},
-		})
-	}
-	rows = append(rows, tgPagerRow("tg:g", page, totalPages)...)
-	rows = append(rows, []tgInlineButton{{Text: "⬅️ 返回设置", CallbackData: "tg:s:m"}})
-	return b.String(), &tgInlineKeyboard{InlineKeyboard: rows}
-}
-
-func (s *TelegramMediaBotService) handleGalleryPreviewCallback(ctx context.Context, client *tgClient, cb *tgCallbackQuery, chatID int64, chatType string, msgID int64, isAdmin bool, turnID int64, _ int) {
-	turn, err := s.studioSvc.GetTurn(ctx, turnID)
-	if err != nil || turn == nil {
-		client.answerCallback(ctx, cb.ID, "记录不存在", true)
-		return
-	}
-	if !s.canAccessSession(s.getChatState(ctx, chatID), chatType, isAdmin, turn.SessionID) {
-		client.answerCallback(ctx, cb.ID, "无权查看", true)
-		return
-	}
-	client.answerCallback(ctx, cb.ID, "正在发送…", false)
-	go s.deliverTurnOutputs(ctx, client, chatID, msgID, turn, tgDeliveryPreview, isAdmin)
-}
-
 func (s *TelegramMediaBotService) handleCancelCallback(ctx context.Context, client *tgClient, cb *tgCallbackQuery, chatID int64, chatType string, msgID int64, isAdmin bool, turnID int64) {
 	turn, err := s.studioSvc.GetTurn(ctx, turnID)
 	if err != nil || turn == nil {
@@ -932,6 +814,10 @@ func (s *TelegramMediaBotService) handleSavePresetCallback(ctx context.Context, 
 		return
 	}
 	asset := turn.OutputAssets[idx]
+	if isStudioVideoMime(asset.MimeType) {
+		client.answerCallback(ctx, cb.ID, "视频不能存为参考图预设", true)
+		return
+	}
 	preset, err := s.studioSvc.CreatePreset(ctx, s.resolveActorUserID(ctx), ImageStudioCreatePresetInput{
 		Name:     truncateStudioRunes(turn.Prompt, 40),
 		LocalKey: asset.LocalKey,
@@ -984,4 +870,186 @@ func tgPagerRow(prefix string, page, totalPages int) [][]tgInlineButton {
 		return nil
 	}
 	return [][]tgInlineButton{row}
+}
+
+func tgPagerRowWithIndicator(prefix, suffix string, page, totalPages int) [][]tgInlineButton {
+	if totalPages <= 1 {
+		return nil
+	}
+	var row []tgInlineButton
+	if page > 0 {
+		row = append(row, tgInlineButton{Text: "◀️ 上一页", CallbackData: fmt.Sprintf("%s:%d%s", prefix, page-1, suffix)})
+	}
+	row = append(row, tgInlineButton{Text: fmt.Sprintf("%d/%d", page+1, totalPages), CallbackData: "tg:nop"})
+	if page < totalPages-1 {
+		row = append(row, tgInlineButton{Text: "下一页 ▶️", CallbackData: fmt.Sprintf("%s:%d%s", prefix, page+1, suffix)})
+	}
+	return [][]tgInlineButton{row}
+}
+
+func tgIndexGridRows(buttons []tgInlineButton) [][]tgInlineButton {
+	if len(buttons) == 0 {
+		return nil
+	}
+	perRow := 3
+	if len(buttons) == 4 {
+		perRow = 2
+	}
+	var rows [][]tgInlineButton
+	for i := 0; i < len(buttons); i += perRow {
+		end := min(i+perRow, len(buttons))
+		rows = append(rows, buttons[i:end])
+	}
+	return rows
+}
+
+func tgSingleImageActionKB(turnID int64, assetIdx int, isAdmin bool) *tgInlineKeyboard {
+	row1 := []tgInlineButton{
+		{Text: "📎 原图", CallbackData: fmt.Sprintf("tg:o:%d:%d", turnID, assetIdx)},
+		{Text: "📌 设参考", CallbackData: fmt.Sprintf("tg:u:%d:%d", turnID, assetIdx)},
+		{Text: "🎬 转视频", CallbackData: fmt.Sprintf("tg:v:%d:%d", turnID, assetIdx)},
+	}
+	row2 := []tgInlineButton{
+		{Text: "🔄 重生成", CallbackData: fmt.Sprintf("tg:r:%d", turnID)},
+	}
+	if isAdmin {
+		row2 = append(row2, tgInlineButton{Text: "⭐ 存预设", CallbackData: fmt.Sprintf("tg:sp:%d:%d", turnID, assetIdx)})
+	}
+	row2 = append(row2, tgInlineButton{Text: "🗑️ 删除", CallbackData: fmt.Sprintf("tg:d:%d", turnID)})
+	return &tgInlineKeyboard{InlineKeyboard: [][]tgInlineButton{row1, row2}}
+}
+
+func tgDivider(title string) string {
+	return fmt.Sprintf("<b>════════ %s ════════</b>", tgEsc(title))
+}
+
+func formatTGShortTime(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return t.In(time.Local).Format("01-02 15:04")
+}
+
+func tgCleanInlineText(s string, maxRunes int) string {
+	cleaned := strings.Join(strings.Fields(s), " ")
+	if maxRunes <= 0 {
+		return cleaned
+	}
+	return truncateStudioRunes(cleaned, maxRunes)
+}
+
+func tgSessionTitle(sess *ImageStudioSession) string {
+	if sess == nil {
+		return "会话"
+	}
+	if title := tgCleanInlineText(sess.Title, 80); title != "" {
+		return title
+	}
+	return fmt.Sprintf("会话 #%d", sess.ID)
+}
+
+func tgSleep(ctx context.Context, d time.Duration) bool {
+	if d <= 0 {
+		return ctx.Err() == nil
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
+	}
+}
+
+func (s *TelegramMediaBotService) resolvePreviewPhotoPath(localKey, fullPath string, sizeBytes int64) string {
+	if fullPath == "" {
+		return ""
+	}
+	isWebP := strings.HasSuffix(strings.ToLower(fullPath), ".webp")
+	if sizeBytes > 0 && sizeBytes <= telegramMaxPhotoBytes && !isWebP {
+		return fullPath
+	}
+	if s.studioSvc != nil {
+		for _, preset := range []string{"lg", "md"} {
+			thumb, _ := s.studioSvc.ResolveAssetThumbnail(localKey, fullPath, preset)
+			if thumb != "" && thumb != fullPath {
+				if info, err := os.Stat(thumb); err == nil && info.Size() <= telegramMaxPhotoBytes {
+					return thumb
+				}
+			}
+		}
+	}
+	if !isWebP {
+		if info, err := os.Stat(fullPath); err == nil && info.Size() <= telegramMaxPhotoBytes {
+			return fullPath
+		}
+	}
+	return ""
+}
+
+func (s *TelegramMediaBotService) replacePanelWithText(ctx context.Context, client *tgClient, chatID, msgID, replyTo int64, isMedia bool, text string, kb *tgInlineKeyboard) {
+	if !isMedia && msgID > 0 {
+		if err := client.editMessageText(ctx, chatID, msgID, text, kb); err == nil {
+			return
+		}
+	}
+	if _, err := client.sendMessage(ctx, chatID, replyTo, text, kb); err == nil && msgID > 0 {
+		client.deleteMessage(ctx, chatID, msgID)
+	}
+}
+
+func (s *TelegramMediaBotService) replacePanelWithPhotoBytes(ctx context.Context, client *tgClient, chatID, msgID, replyTo int64, isMedia bool, fileName string, data []byte, caption string, kb *tgInlineKeyboard) int64 {
+	if isMedia && msgID > 0 {
+		if m, err := client.editMessageMediaBytes(ctx, chatID, msgID, "photo", fileName, data, caption, nil, kb); err == nil {
+			if m != nil && m.MessageID > 0 {
+				return m.MessageID
+			}
+			return msgID
+		}
+	}
+	client.sendChatAction(ctx, chatID, "upload_photo")
+	m, err := client.sendMediaBytes(ctx, "sendPhoto", "photo", chatID, replyTo, fileName, data, caption, nil, kb)
+	if err != nil {
+		s.replacePanelWithText(ctx, client, chatID, msgID, replyTo, isMedia, caption, kb)
+		return 0
+	}
+	if msgID > 0 {
+		client.deleteMessage(ctx, chatID, msgID)
+	}
+	if m != nil {
+		return m.MessageID
+	}
+	return 0
+}
+
+func (s *TelegramMediaBotService) replacePanelWithMediaFile(ctx context.Context, client *tgClient, chatID, msgID, replyTo int64, isMedia bool, mediaType, filePath, caption string, kb *tgInlineKeyboard) (int64, error) {
+	method, field, action := "sendPhoto", "photo", "upload_photo"
+	var extraEdit map[string]any
+	var extraSend map[string]string
+	if mediaType == "video" {
+		method, field, action = "sendVideo", "video", "upload_video"
+		extraEdit = map[string]any{"supports_streaming": true}
+		extraSend = map[string]string{"supports_streaming": "true"}
+	}
+	if isMedia && msgID > 0 {
+		if m, err := client.editMessageMediaFile(ctx, chatID, msgID, mediaType, filePath, caption, extraEdit, kb); err == nil {
+			if m != nil && m.MessageID > 0 {
+				return m.MessageID, nil
+			}
+			return msgID, nil
+		}
+	}
+	client.sendChatAction(ctx, chatID, action)
+	m, err := client.sendFile(ctx, method, field, chatID, replyTo, filePath, caption, extraSend, kb)
+	if err != nil {
+		return 0, err
+	}
+	if msgID > 0 {
+		client.deleteMessage(ctx, chatID, msgID)
+	}
+	if m != nil {
+		return m.MessageID, nil
+	}
+	return 0, nil
 }

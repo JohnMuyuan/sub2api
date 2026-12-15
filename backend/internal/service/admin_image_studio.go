@@ -411,6 +411,8 @@ func normalizeStudioThumbPreset(raw string) (string, int) {
 		return "sm", 240
 	case "1", "true", "md", "medium":
 		return "md", 640
+	case "lg", "large":
+		return "lg", 1280
 	default:
 		return "", 0
 	}

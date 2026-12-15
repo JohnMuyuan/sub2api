@@ -22,7 +22,10 @@ const (
 	tgDeliveryDocument               = "document"
 	tgDeliveryBoth                   = "both"
 	tgMaxCachedMsgAssets             = 2000
-	tgMaxTrackedSessions             = 30
+	tgMaxTrackedSessions             = 50
+	tgMaxListSessions                = 100
+	tgGridPageSize                   = 6
+	tgHistoryPageSize                = 5
 	tgAlbumDebounce                  = 900 * time.Millisecond
 )
 
@@ -94,9 +97,10 @@ type TelegramMediaBotTestResult struct {
 }
 
 type tgStagedRef struct {
-	Label    string `json:"label"`
-	LocalKey string `json:"local_key,omitempty"`
-	FileID   string `json:"file_id,omitempty"`
+	Label       string `json:"label"`
+	LocalKey    string `json:"local_key,omitempty"`
+	FileID      string `json:"file_id,omitempty"`
+	ThumbFileID string `json:"thumb_file_id,omitempty"`
 }
 
 type tgChatState struct {
@@ -126,6 +130,7 @@ type tgAlbumBuffer struct {
 	firstMsg *tgMessage
 	caption  string
 	fileIDs  []string
+	thumbIDs []string
 	timer    *time.Timer
 }
 
@@ -160,6 +165,9 @@ type TelegramMediaBotService struct {
 	msgAssetMu  sync.Mutex
 	msgAssets   map[int64]tgMsgAssetEntry
 	msgAssetSeq []int64
+	replayMu    sync.Mutex
+	replaying   map[int64]bool
+	replayDelay time.Duration
 }
 
 func NewTelegramMediaBotService(
@@ -181,6 +189,8 @@ func NewTelegramMediaBotService(
 		chatStates:  make(map[int64]*tgChatState),
 		albums:      make(map[string]*tgAlbumBuffer),
 		msgAssets:   make(map[int64]tgMsgAssetEntry),
+		replaying:   make(map[int64]bool),
+		replayDelay: 120 * time.Millisecond,
 	}
 }
 
@@ -774,6 +784,25 @@ func (s *TelegramMediaBotService) lookupMsgAssets(chatID, msgID int64) []string 
 		return nil
 	}
 	return slices.Clone(entry.localKeys)
+}
+
+func (s *TelegramMediaBotService) tryBeginReplay(chatID int64) bool {
+	s.replayMu.Lock()
+	defer s.replayMu.Unlock()
+	if s.replaying == nil {
+		s.replaying = make(map[int64]bool)
+	}
+	if s.replaying[chatID] {
+		return false
+	}
+	s.replaying[chatID] = true
+	return true
+}
+
+func (s *TelegramMediaBotService) endReplay(chatID int64) {
+	s.replayMu.Lock()
+	delete(s.replaying, chatID)
+	s.replayMu.Unlock()
 }
 
 func tgEsc(s string) string { return html.EscapeString(s) }

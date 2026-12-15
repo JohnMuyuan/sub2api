@@ -21,10 +21,12 @@ func defaultTelegramBotCommands() []tgBotCommand {
 		{Command: "model", Description: "指定模型（如 /model auto）"},
 		{Command: "new", Description: "新建创作会话"},
 		{Command: "sessions", Description: "查看 / 切换历史会话"},
+		{Command: "history", Description: "同步当前会话历史记录"},
 		{Command: "rename", Description: "重命名当前会话"},
-		{Command: "presets", Description: "选择预设参考图"},
+		{Command: "presets", Description: "查看 / 选择预设参考图"},
+		{Command: "refs", Description: "查看 / 管理当前参考图"},
 		{Command: "clearrefs", Description: "清空已选参考图"},
-		{Command: "gallery", Description: "浏览历史媒体画廊"},
+		{Command: "gallery", Description: "浏览可视媒体画廊"},
 		{Command: "id", Description: "查看当前用户与会话 ID"},
 		{Command: "help", Description: "查看使用帮助"},
 	}
@@ -77,21 +79,33 @@ func (s *TelegramMediaBotService) parseCommand(raw, botUsername string) (cmd, ar
 }
 
 func extractImageFileID(msg *tgMessage) (string, string) {
+	fid, _, name := extractImageFileAndThumb(msg)
+	return fid, name
+}
+
+func extractImageFileAndThumb(msg *tgMessage) (fileID, thumbID, fileName string) {
 	if msg == nil {
-		return "", ""
+		return "", "", ""
 	}
 	if len(msg.Photo) > 0 {
-		p := msg.Photo[len(msg.Photo)-1]
-		return p.FileID, fmt.Sprintf("photo_%d.jpg", msg.MessageID)
+		full := msg.Photo[len(msg.Photo)-1]
+		thumb := msg.Photo[0]
+		for _, p := range msg.Photo {
+			if p.Width >= 320 || p.Height >= 320 {
+				thumb = p
+				break
+			}
+		}
+		return full.FileID, thumb.FileID, fmt.Sprintf("photo_%d.jpg", msg.MessageID)
 	}
 	if msg.Document != nil && strings.HasPrefix(strings.ToLower(strings.TrimSpace(msg.Document.MimeType)), "image/") {
 		name := strings.TrimSpace(msg.Document.FileName)
 		if name == "" {
 			name = fmt.Sprintf("image_%d.png", msg.MessageID)
 		}
-		return msg.Document.FileID, name
+		return msg.Document.FileID, "", name
 	}
-	return "", ""
+	return "", "", ""
 }
 
 func (s *TelegramMediaBotService) isGroupTriggered(msg *tgMessage, rawText string, botID int64, botUsername string, isCmd bool) (bool, string) {
@@ -160,8 +174,8 @@ func (s *TelegramMediaBotService) handleMessage(ctx context.Context, client *tgC
 	}
 
 	if msg.MediaGroupID != "" {
-		if fileID, _ := extractImageFileID(msg); fileID != "" {
-			s.bufferAlbumPhoto(ctx, client, msg, fileID)
+		if fileID, thumbID, _ := extractImageFileAndThumb(msg); fileID != "" {
+			s.bufferAlbumPhoto(ctx, client, msg, fileID, thumbID)
 			return
 		}
 	}
@@ -176,7 +190,7 @@ func (s *TelegramMediaBotService) handleMessage(ctx context.Context, client *tgC
 		return
 	}
 
-	fileID, fileName := extractImageFileID(msg)
+	fileID, thumbID, fileName := extractImageFileAndThumb(msg)
 	prompt := strings.TrimSpace(cleanedText)
 	if fileID != "" && prompt == "" {
 		st := s.getChatState(ctx, chatID)
@@ -184,12 +198,13 @@ func (s *TelegramMediaBotService) handleMessage(ctx context.Context, client *tgC
 			_, _ = client.sendMessage(ctx, chatID, msg.MessageID, fmt.Sprintf("最多暂存 %d 张参考图，请先发送提示词或 /clearrefs。", imageStudioMaxRefs), nil)
 			return
 		}
-		st.StagedRefs = append(st.StagedRefs, tgStagedRef{Label: fileName, FileID: fileID})
+		st.StagedRefs = append(st.StagedRefs, tgStagedRef{Label: fileName, FileID: fileID, ThumbFileID: thumbID})
 		s.saveChatState(ctx, chatID, st)
 		_, _ = client.sendMessage(ctx, chatID, msg.MessageID,
 			fmt.Sprintf("📎 已暂存参考图（当前共 <b>%d</b> 张），直接发送提示词即可生成。", len(st.StagedRefs)+len(st.PresetKeys)),
 			&tgInlineKeyboard{InlineKeyboard: [][]tgInlineButton{
-				{{Text: "🗑️ 清空参考图", CallbackData: "tg:clrref"}, {Text: "⚙️ 参数设置", CallbackData: "tg:s:m"}},
+				{{Text: "👁️ 查看参考图", CallbackData: "tg:rf:0"}, {Text: "🗑️ 清空参考图", CallbackData: "tg:clrref"}},
+				{{Text: "⚙️ 参数设置", CallbackData: "tg:s:m"}},
 			}},
 		)
 		return
@@ -205,7 +220,7 @@ func (s *TelegramMediaBotService) handleMessage(ctx context.Context, client *tgC
 	s.startGeneration(ctx, client, msg, "", prompt, extraFileIDs, nil, isAdmin)
 }
 
-func (s *TelegramMediaBotService) bufferAlbumPhoto(ctx context.Context, client *tgClient, msg *tgMessage, fileID string) {
+func (s *TelegramMediaBotService) bufferAlbumPhoto(ctx context.Context, client *tgClient, msg *tgMessage, fileID, thumbID string) {
 	key := fmt.Sprintf("%d:%s", msg.Chat.ID, msg.MediaGroupID)
 	s.albumMu.Lock()
 	buf, exists := s.albums[key]
@@ -220,6 +235,7 @@ func (s *TelegramMediaBotService) bufferAlbumPhoto(ctx context.Context, client *
 	}
 	if len(buf.fileIDs) < imageStudioMaxRefs {
 		buf.fileIDs = append(buf.fileIDs, fileID)
+		buf.thumbIDs = append(buf.thumbIDs, thumbID)
 	}
 	if strings.TrimSpace(msg.Caption) != "" && buf.caption == "" {
 		buf.caption = msg.Caption
@@ -272,14 +288,19 @@ func (s *TelegramMediaBotService) flushAlbum(ctx context.Context, client *tgClie
 			if len(st.StagedRefs) >= imageStudioMaxRefs {
 				break
 			}
-			st.StagedRefs = append(st.StagedRefs, tgStagedRef{Label: fmt.Sprintf("album_%d.jpg", i+1), FileID: fid})
+			tid := ""
+			if i < len(buf.thumbIDs) {
+				tid = buf.thumbIDs[i]
+			}
+			st.StagedRefs = append(st.StagedRefs, tgStagedRef{Label: fmt.Sprintf("album_%d.jpg", i+1), FileID: fid, ThumbFileID: tid})
 			added++
 		}
 		s.saveChatState(ctx, buf.chatID, st)
 		_, _ = client.sendMessage(ctx, buf.chatID, buf.firstMsg.MessageID,
 			fmt.Sprintf("📎 已暂存相册 <b>%d</b> 张参考图（共 <b>%d</b> 张），直接发送提示词即可生成。", added, len(st.StagedRefs)+len(st.PresetKeys)),
 			&tgInlineKeyboard{InlineKeyboard: [][]tgInlineButton{
-				{{Text: "🗑️ 清空参考图", CallbackData: "tg:clrref"}, {Text: "⚙️ 参数设置", CallbackData: "tg:s:m"}},
+				{{Text: "👁️ 查看参考图", CallbackData: "tg:rf:0"}, {Text: "🗑️ 清空参考图", CallbackData: "tg:clrref"}},
+				{{Text: "⚙️ 参数设置", CallbackData: "tg:s:m"}},
 			}},
 		)
 		return
@@ -334,19 +355,30 @@ func (s *TelegramMediaBotService) dispatchCommand(ctx context.Context, client *t
 		}
 		s.startGeneration(ctx, client, msg, imageStudioMediaVideo, args, extraFileIDs, nil, isAdmin)
 	case "new":
-		st := s.getChatState(ctx, chatID)
-		st.ActiveSessionID = 0
-		st.StagedRefs = nil
-		s.saveChatState(ctx, chatID, st)
-		_, _ = client.sendMessage(ctx, chatID, msg.MessageID, "🆕 已开启新会话（已清空上下文与暂存参考图）。", nil)
+		s.startNewSession(ctx, client, chatID, msg.MessageID, 0, false)
 	case "rename":
 		s.handleRenameCommand(ctx, client, msg, args)
 	case "sessions":
-		text, kb := s.renderSessionsPanel(ctx, chatID, msg.Chat.Type, isAdmin, 0)
-		_, _ = client.sendMessage(ctx, chatID, msg.MessageID, text, kb)
+		s.showSessionsPanel(ctx, client, chatID, 0, msg.MessageID, false, msg.Chat.Type, isAdmin, 0, false)
+	case "history":
+		st := s.getChatState(ctx, chatID)
+		if st.ActiveSessionID <= 0 {
+			_, _ = client.sendMessage(ctx, chatID, msg.MessageID, "当前没有活跃会话，请发送 /sessions 选择一个历史会话。", &tgInlineKeyboard{
+				InlineKeyboard: [][]tgInlineButton{{{Text: "📂 历史会话", CallbackData: "tg:ss:0"}}},
+			})
+			return
+		}
+		if !s.canAccessSession(st, msg.Chat.Type, isAdmin, st.ActiveSessionID) {
+			_, _ = client.sendMessage(ctx, chatID, msg.MessageID, "🔒 无权查看当前会话。", nil)
+			return
+		}
+		if !s.launchSessionReplay(ctx, client, chatID, st.ActiveSessionID, 0, isAdmin) {
+			_, _ = client.sendMessage(ctx, chatID, msg.MessageID, "⏳ 正在同步历史记录，请稍候…", nil)
+		}
 	case "presets", "preset":
-		text, kb := s.renderPresetsPanel(ctx, chatID, isAdmin, 0)
-		_, _ = client.sendMessage(ctx, chatID, msg.MessageID, text, kb)
+		s.showPresetsPanel(ctx, client, chatID, 0, msg.MessageID, false, isAdmin, 0, "")
+	case "refs", "ref":
+		s.showRefsPanel(ctx, client, chatID, 0, msg.MessageID, false, isAdmin, 0)
 	case "savepreset":
 		s.handleSavePresetCommand(ctx, client, msg, args, isAdmin)
 	case "clearrefs":
@@ -356,7 +388,7 @@ func (s *TelegramMediaBotService) dispatchCommand(ctx context.Context, client *t
 		s.saveChatState(ctx, chatID, st)
 		_, _ = client.sendMessage(ctx, chatID, msg.MessageID, "🗑️ 已清空所有暂存参考图与已选预设。", nil)
 	case "gallery":
-		s.sendGalleryPage(ctx, client, chatID, msg.MessageID, msg.Chat.Type, isAdmin, 0)
+		s.showGalleryPanel(ctx, client, chatID, 0, msg.MessageID, false, msg.Chat.Type, isAdmin, 0)
 	case "allow", "revoke", "allowgroup", "revokegroup", "users":
 		if !isAdmin {
 			_, _ = client.sendMessage(ctx, chatID, msg.MessageID, "🔒 仅管理员可执行该命令。", nil)
@@ -379,9 +411,9 @@ func (s *TelegramMediaBotService) sendHelp(ctx context.Context, client *tgClient
 	b.WriteString("<code>/image 提示词</code> · <code>/video 提示词</code> — 快速生图 / 生视频\n")
 	b.WriteString("<code>/mode</code> — 切换图片 / 视频\n")
 	b.WriteString("<code>/model 模型名</code> — 自定义模型（<code>auto</code> 清除）\n")
-	b.WriteString("<code>/new</code> · <code>/sessions</code> · <code>/rename 标题</code> — 会话管理\n")
-	b.WriteString("<code>/presets</code> · <code>/clearrefs</code> — 预设与参考图\n")
-	b.WriteString("<code>/gallery</code> — 浏览历史画廊\n")
+	b.WriteString("<code>/new</code> · <code>/sessions</code> · <code>/history</code> · <code>/rename 标题</code> — 会话与历史同步\n")
+	b.WriteString("<code>/presets</code> · <code>/refs</code> · <code>/clearrefs</code> — 预设与参考图预览\n")
+	b.WriteString("<code>/gallery</code> — 浏览可视媒体画廊\n")
 	b.WriteString("<code>/id</code> — 查看你的 ID 与群组 ID\n")
 	if isAdmin {
 		b.WriteString("\n<b>管理员命令</b>\n")
@@ -392,7 +424,8 @@ func (s *TelegramMediaBotService) sendHelp(ctx context.Context, client *tgClient
 	}
 	kb := &tgInlineKeyboard{InlineKeyboard: [][]tgInlineButton{
 		{{Text: "⚙️ 参数设置", CallbackData: "tg:s:m"}, {Text: "🆕 新会话", CallbackData: "tg:new"}},
-		{{Text: "⭐ 预设参考图", CallbackData: "tg:pr:0"}, {Text: "📂 历史会话", CallbackData: "tg:ss:0"}},
+		{{Text: "📂 历史会话", CallbackData: "tg:ss:0"}, {Text: "🖼️ 媒体画廊", CallbackData: "tg:g:0"}},
+		{{Text: "⭐ 预设参考图", CallbackData: "tg:pr:0"}, {Text: "📎 当前参考图", CallbackData: "tg:rf:0"}},
 	}}
 	_, _ = client.sendMessage(ctx, msg.Chat.ID, msg.MessageID, b.String(), kb)
 }
@@ -956,9 +989,11 @@ func (s *TelegramMediaBotService) deliverTurnOutputs(ctx context.Context, client
 	var photoPaths []string
 	var keys []string
 	for _, a := range turn.OutputAssets {
-		if fp, _, sz, err := s.studioSvc.ReadLocalAsset(a.LocalKey); err == nil && sz <= telegramMaxPhotoBytes {
-			photoPaths = append(photoPaths, fp)
-			keys = append(keys, a.LocalKey)
+		if fp, _, sz, err := s.studioSvc.ReadLocalAsset(a.LocalKey); err == nil {
+			if preview := s.resolvePreviewPhotoPath(a.LocalKey, fp, sz); preview != "" {
+				photoPaths = append(photoPaths, preview)
+				keys = append(keys, a.LocalKey)
+			}
 		}
 	}
 	if len(photoPaths) > 0 && deliveryMode != tgDeliveryDocument {

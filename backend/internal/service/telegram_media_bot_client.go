@@ -83,15 +83,20 @@ type tgDocument struct {
 }
 
 type tgMessage struct {
-	MessageID       int64         `json:"message_id"`
-	From            *tgUser       `json:"from"`
-	Chat            tgChat        `json:"chat"`
-	Text            string        `json:"text"`
-	Caption         string        `json:"caption"`
-	Photo           []tgPhotoSize `json:"photo"`
-	Document        *tgDocument   `json:"document"`
-	MediaGroupID    string        `json:"media_group_id"`
-	ReplyToMessage  *tgMessage    `json:"reply_to_message"`
+	MessageID      int64         `json:"message_id"`
+	From           *tgUser       `json:"from"`
+	Chat           tgChat        `json:"chat"`
+	Text           string        `json:"text"`
+	Caption        string        `json:"caption"`
+	Photo          []tgPhotoSize `json:"photo"`
+	Document       *tgDocument   `json:"document"`
+	Video          *tgDocument   `json:"video"`
+	MediaGroupID   string        `json:"media_group_id"`
+	ReplyToMessage *tgMessage    `json:"reply_to_message"`
+}
+
+func (m *tgMessage) hasMedia() bool {
+	return m != nil && (len(m.Photo) > 0 || m.Video != nil || m.Document != nil)
 }
 
 type tgCallbackQuery struct {
@@ -310,6 +315,23 @@ func (c *tgClient) editMessageText(ctx context.Context, chatID, messageID int64,
 	return err
 }
 
+func (c *tgClient) editMessageCaption(ctx context.Context, chatID, messageID int64, caption string, kb *tgInlineKeyboard) error {
+	payload := map[string]any{
+		"chat_id":    chatID,
+		"message_id": messageID,
+		"caption":    truncateStudioRunes(caption, 1024),
+		"parse_mode": "HTML",
+	}
+	if kb != nil {
+		payload["reply_markup"] = kb
+	}
+	err := c.callJSON(ctx, c.httpClient, "editMessageCaption", payload, nil)
+	if err != nil && strings.Contains(err.Error(), "message is not modified") {
+		return nil
+	}
+	return err
+}
+
 func (c *tgClient) deleteMessage(ctx context.Context, chatID, messageID int64) {
 	_ = c.callJSON(ctx, c.httpClient, "deleteMessage", map[string]any{"chat_id": chatID, "message_id": messageID}, nil)
 }
@@ -360,73 +382,258 @@ func (c *tgClient) sendFile(ctx context.Context, method, field string, chatID, r
 	return &msg, nil
 }
 
-func (c *tgClient) sendMediaGroup(ctx context.Context, chatID, replyTo int64, mediaType string, filePaths []string, caption string) ([]tgMessage, error) {
-	var buf bytes.Buffer
-	w := multipart.NewWriter(&buf)
-	_ = w.WriteField("chat_id", strconv.FormatInt(chatID, 10))
+func (c *tgClient) sendMediaBytes(ctx context.Context, method, field string, chatID, replyTo int64, fileName string, data []byte, caption string, extra map[string]string, kb *tgInlineKeyboard) (*tgMessage, error) {
+	fields := map[string]string{
+		"chat_id":    strconv.FormatInt(chatID, 10),
+		"parse_mode": "HTML",
+	}
+	if caption != "" {
+		fields["caption"] = truncateStudioRunes(caption, 1024)
+	}
 	if replyTo > 0 {
-		_ = w.WriteField("reply_parameters", fmt.Sprintf(`{"message_id":%d,"allow_sending_without_reply":true}`, replyTo))
+		fields["reply_parameters"] = fmt.Sprintf(`{"message_id":%d,"allow_sending_without_reply":true}`, replyTo)
 	}
-	items := make([]map[string]any, 0, len(filePaths))
-	for i, p := range filePaths {
-		attach := fmt.Sprintf("file%d", i)
-		item := map[string]any{
-			"type":  mediaType,
-			"media": "attach://" + attach,
+	for k, v := range extra {
+		fields[k] = v
+	}
+	if kb != nil {
+		if raw, mErr := json.Marshal(kb); mErr == nil {
+			fields["reply_markup"] = string(raw)
 		}
-		if i == 0 && caption != "" {
-			item["caption"] = truncateStudioRunes(caption, 1000)
-			item["parse_mode"] = "HTML"
+	}
+	var msg tgMessage
+	if err := c.callMultipart(ctx, method, fields, field, fileName, bytes.NewReader(data), &msg); err != nil {
+		return nil, err
+	}
+	return &msg, nil
+}
+
+func (c *tgClient) editMessageMediaReader(ctx context.Context, chatID, messageID int64, mediaType, fileName string, r io.Reader, caption string, extra map[string]any, kb *tgInlineKeyboard) (*tgMessage, error) {
+	media := map[string]any{
+		"type":  mediaType,
+		"media": "attach://media",
+	}
+	if caption != "" {
+		media["caption"] = truncateStudioRunes(caption, 1024)
+		media["parse_mode"] = "HTML"
+	}
+	for k, v := range extra {
+		media[k] = v
+	}
+	mediaJSON, err := json.Marshal(media)
+	if err != nil {
+		return nil, err
+	}
+	fields := map[string]string{
+		"chat_id":    strconv.FormatInt(chatID, 10),
+		"message_id": strconv.FormatInt(messageID, 10),
+		"media":      string(mediaJSON),
+	}
+	if kb != nil {
+		if raw, mErr := json.Marshal(kb); mErr == nil {
+			fields["reply_markup"] = string(raw)
 		}
-		items = append(items, item)
-		f, err := os.Open(p)
+	}
+	var msg tgMessage
+	if err := c.callMultipart(ctx, "editMessageMedia", fields, "media", fileName, r, &msg); err != nil {
+		return nil, err
+	}
+	return &msg, nil
+}
+
+func (c *tgClient) editMessageMediaBytes(ctx context.Context, chatID, messageID int64, mediaType, fileName string, data []byte, caption string, extra map[string]any, kb *tgInlineKeyboard) (*tgMessage, error) {
+	return c.editMessageMediaReader(ctx, chatID, messageID, mediaType, fileName, bytes.NewReader(data), caption, extra, kb)
+}
+
+func (c *tgClient) editMessageMediaFile(ctx context.Context, chatID, messageID int64, mediaType, filePath, caption string, extra map[string]any, kb *tgInlineKeyboard) (*tgMessage, error) {
+	f, err := os.Open(filePath)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	return c.editMessageMediaReader(ctx, chatID, messageID, mediaType, filepath.Base(filePath), f, caption, extra, kb)
+}
+
+type tgMediaGroupItem struct {
+	Type     string // "photo" or "video"
+	FilePath string
+	FileID   string
+	FileName string
+	Bytes    []byte
+	Caption  string
+}
+
+func (c *tgClient) sendMediaGroupItems(ctx context.Context, chatID, replyTo int64, entries []tgMediaGroupItem) ([]tgMessage, error) {
+	valid := make([]tgMediaGroupItem, 0, len(entries))
+	for _, it := range entries {
+		if len(it.Bytes) > 0 || it.FilePath != "" || it.FileID != "" {
+			valid = append(valid, it)
+		}
+	}
+	if len(valid) == 0 {
+		return nil, nil
+	}
+	entries = valid
+	var all []tgMessage
+	for start := 0; start < len(entries); start += 10 {
+		end := min(start+10, len(entries))
+		chunk := entries[start:end]
+		curReply := int64(0)
+		if start == 0 {
+			curReply = replyTo
+		}
+		if len(chunk) == 1 {
+			it := chunk[0]
+			method, field := "sendPhoto", "photo"
+			var extra map[string]string
+			if it.Type == "video" {
+				method, field = "sendVideo", "video"
+				extra = map[string]string{"supports_streaming": "true"}
+			}
+			var (
+				msg *tgMessage
+				err error
+			)
+			if len(it.Bytes) > 0 {
+				name := it.FileName
+				if name == "" {
+					name = "media.jpg"
+				}
+				msg, err = c.sendMediaBytes(ctx, method, field, chatID, curReply, name, it.Bytes, it.Caption, extra, nil)
+			} else if it.FilePath != "" {
+				msg, err = c.sendFile(ctx, method, field, chatID, curReply, it.FilePath, it.Caption, extra, nil)
+			} else if it.FileID != "" {
+				payload := map[string]any{
+					"chat_id":    chatID,
+					field:        it.FileID,
+					"parse_mode": "HTML",
+				}
+				if it.Caption != "" {
+					payload["caption"] = truncateStudioRunes(it.Caption, 1024)
+				}
+				if curReply > 0 {
+					payload["reply_parameters"] = map[string]any{"message_id": curReply, "allow_sending_without_reply": true}
+				}
+				var m tgMessage
+				if err = c.callJSON(ctx, c.httpClient, method, payload, &m); err == nil {
+					msg = &m
+				}
+			}
+			if err != nil {
+				return all, err
+			}
+			if msg != nil {
+				all = append(all, *msg)
+			}
+			continue
+		}
+
+		var buf bytes.Buffer
+		w := multipart.NewWriter(&buf)
+		_ = w.WriteField("chat_id", strconv.FormatInt(chatID, 10))
+		if curReply > 0 {
+			_ = w.WriteField("reply_parameters", fmt.Sprintf(`{"message_id":%d,"allow_sending_without_reply":true}`, curReply))
+		}
+		items := make([]map[string]any, 0, len(chunk))
+		for i, it := range chunk {
+			mt := it.Type
+			if mt == "" {
+				mt = "photo"
+			}
+			item := map[string]any{"type": mt}
+			if mt == "video" {
+				item["supports_streaming"] = true
+			}
+			if it.Caption != "" {
+				item["caption"] = truncateStudioRunes(it.Caption, 1024)
+				item["parse_mode"] = "HTML"
+			}
+			if len(it.Bytes) > 0 || it.FilePath != "" {
+				attach := fmt.Sprintf("file%d", i)
+				item["media"] = "attach://" + attach
+				name := it.FileName
+				if name == "" && it.FilePath != "" {
+					name = filepath.Base(it.FilePath)
+				}
+				if name == "" {
+					name = attach + ".jpg"
+				}
+				part, pErr := w.CreateFormFile(attach, name)
+				if pErr != nil {
+					return all, pErr
+				}
+				if len(it.Bytes) > 0 {
+					if _, cErr := part.Write(it.Bytes); cErr != nil {
+						return all, cErr
+					}
+				} else {
+					f, err := os.Open(it.FilePath)
+					if err != nil {
+						return all, err
+					}
+					_, cErr := io.Copy(part, f)
+					_ = f.Close()
+					if cErr != nil {
+						return all, cErr
+					}
+				}
+			} else if it.FileID != "" {
+				item["media"] = it.FileID
+			} else {
+				continue
+			}
+			items = append(items, item)
+		}
+		if len(items) == 0 {
+			continue
+		}
+		mediaJSON, err := json.Marshal(items)
 		if err != nil {
-			return nil, err
+			return all, err
 		}
-		part, pErr := w.CreateFormFile(attach, filepath.Base(p))
-		if pErr != nil {
-			_ = f.Close()
-			return nil, pErr
+		_ = w.WriteField("media", string(mediaJSON))
+		if err := w.Close(); err != nil {
+			return all, err
 		}
-		_, cErr := io.Copy(part, f)
-		_ = f.Close()
-		if cErr != nil {
-			return nil, cErr
+		endpoint := fmt.Sprintf("%s/bot%s/sendMediaGroup", c.apiBase, c.token)
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, &buf)
+		if err != nil {
+			return all, err
 		}
+		req.Header.Set("Content-Type", w.FormDataContentType())
+		resp, err := c.httpClient.Do(req)
+		if err != nil {
+			return all, err
+		}
+		data, rErr := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+		_ = resp.Body.Close()
+		if rErr != nil {
+			return all, rErr
+		}
+		var apiResp tgAPIResponse
+		if err := json.Unmarshal(data, &apiResp); err != nil {
+			return all, fmt.Errorf("telegram sendMediaGroup status %d", resp.StatusCode)
+		}
+		if !apiResp.OK {
+			return all, fmt.Errorf("telegram sendMediaGroup error %d: %s", apiResp.ErrorCode, apiResp.Description)
+		}
+		var msgs []tgMessage
+		if err := json.Unmarshal(apiResp.Result, &msgs); err != nil {
+			return all, err
+		}
+		all = append(all, msgs...)
 	}
-	mediaJSON, err := json.Marshal(items)
-	if err != nil {
-		return nil, err
+	return all, nil
+}
+
+func (c *tgClient) sendMediaGroup(ctx context.Context, chatID, replyTo int64, mediaType string, filePaths []string, caption string) ([]tgMessage, error) {
+	entries := make([]tgMediaGroupItem, 0, len(filePaths))
+	for i, p := range filePaths {
+		it := tgMediaGroupItem{Type: mediaType, FilePath: p}
+		if i == 0 {
+			it.Caption = caption
+		}
+		entries = append(entries, it)
 	}
-	_ = w.WriteField("media", string(mediaJSON))
-	if err := w.Close(); err != nil {
-		return nil, err
-	}
-	endpoint := fmt.Sprintf("%s/bot%s/sendMediaGroup", c.apiBase, c.token)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, &buf)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Content-Type", w.FormDataContentType())
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
-	if err != nil {
-		return nil, err
-	}
-	var apiResp tgAPIResponse
-	if err := json.Unmarshal(data, &apiResp); err != nil {
-		return nil, fmt.Errorf("telegram sendMediaGroup status %d", resp.StatusCode)
-	}
-	if !apiResp.OK {
-		return nil, fmt.Errorf("telegram sendMediaGroup error %d: %s", apiResp.ErrorCode, apiResp.Description)
-	}
-	var msgs []tgMessage
-	if err := json.Unmarshal(apiResp.Result, &msgs); err != nil {
-		return nil, err
-	}
-	return msgs, nil
+	return c.sendMediaGroupItems(ctx, chatID, replyTo, entries)
 }
