@@ -22,6 +22,7 @@ const (
 	telegramMaxPhotoBytes     = 10 << 20
 	telegramMaxUploadBytes    = 50 << 20
 	telegramPollTimeoutSecond = 30
+	telegramMaxCopyTextUTF16  = 256
 )
 
 type tgClient struct {
@@ -112,10 +113,21 @@ type tgUpdate struct {
 	CallbackQuery *tgCallbackQuery `json:"callback_query"`
 }
 
+type tgCopyTextButton struct {
+	Text string `json:"text"`
+}
+
+type tgForceReply struct {
+	ForceReply            bool   `json:"force_reply"`
+	InputFieldPlaceholder string `json:"input_field_placeholder,omitempty"`
+	Selective             bool   `json:"selective,omitempty"`
+}
+
 type tgInlineButton struct {
-	Text         string `json:"text"`
-	CallbackData string `json:"callback_data,omitempty"`
-	URL          string `json:"url,omitempty"`
+	Text         string            `json:"text"`
+	CallbackData string            `json:"callback_data,omitempty"`
+	URL          string            `json:"url,omitempty"`
+	CopyText     *tgCopyTextButton `json:"copy_text,omitempty"`
 }
 
 type tgInlineKeyboard struct {
@@ -280,6 +292,22 @@ func (c *tgClient) downloadFile(ctx context.Context, fileID string) ([]byte, str
 }
 
 func (c *tgClient) sendMessage(ctx context.Context, chatID, replyTo int64, text string, kb *tgInlineKeyboard) (*tgMessage, error) {
+	var markup any
+	if kb != nil {
+		markup = kb
+	}
+	return c.sendMessageWithMarkup(ctx, chatID, replyTo, text, markup)
+}
+
+func (c *tgClient) sendForceReply(ctx context.Context, chatID, replyTo int64, text, placeholder string, selective bool) (*tgMessage, error) {
+	return c.sendMessageWithMarkup(ctx, chatID, replyTo, text, &tgForceReply{
+		ForceReply:            true,
+		InputFieldPlaceholder: truncateStudioRunes(placeholder, 64),
+		Selective:             selective,
+	})
+}
+
+func (c *tgClient) sendMessageWithMarkup(ctx context.Context, chatID, replyTo int64, text string, replyMarkup any) (*tgMessage, error) {
 	payload := map[string]any{
 		"chat_id":    chatID,
 		"text":       truncateStudioRunes(text, 4000),
@@ -288,8 +316,8 @@ func (c *tgClient) sendMessage(ctx context.Context, chatID, replyTo int64, text 
 	if replyTo > 0 {
 		payload["reply_parameters"] = map[string]any{"message_id": replyTo, "allow_sending_without_reply": true}
 	}
-	if kb != nil {
-		payload["reply_markup"] = kb
+	if replyMarkup != nil {
+		payload["reply_markup"] = replyMarkup
 	}
 	var msg tgMessage
 	if err := c.callJSON(ctx, c.httpClient, "sendMessage", payload, &msg); err != nil {

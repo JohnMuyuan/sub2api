@@ -83,7 +83,7 @@ func (s *TelegramMediaBotService) renderSessionsMeta(list []*ImageStudioSession,
 	if delMode {
 		suffix = ":d"
 	}
-	rows = append(rows, tgPagerRowWithIndicator("tg:ss", suffix, clampedPage, totalPages)...)
+	rows = append(rows, tgPagerRowWithIndicator("tg:ss", suffix, clampedPage, totalPages, "ss")...)
 	if delMode {
 		rows = append(rows, []tgInlineButton{
 			{Text: "✅ 退出删除", CallbackData: fmt.Sprintf("tg:ss:%d::c", clampedPage)},
@@ -419,27 +419,28 @@ func (s *TelegramMediaBotService) sendHistoryTurn(ctx context.Context, client *t
 
 	if turn.Status == imageStudioStatusRunning {
 		text := fmt.Sprintf("⏳ <b>#%d 生成中…</b> · %s\n<blockquote expandable>%s</blockquote>", turnNum, meta, tgEsc(truncateStudioRunes(prompt, 3200)))
-		_, _ = client.sendMessage(ctx, chatID, 0, text, &tgInlineKeyboard{
-			InlineKeyboard: [][]tgInlineButton{{{Text: "❌ 取消生成", CallbackData: fmt.Sprintf("tg:c:%d", turn.ID)}}},
-		})
+		row := tgAppendCopyPromptButton([]tgInlineButton{{Text: "❌ 取消生成", CallbackData: fmt.Sprintf("tg:c:%d", turn.ID)}}, turn.ID, prompt)
+		_, _ = client.sendMessage(ctx, chatID, 0, text, &tgInlineKeyboard{InlineKeyboard: [][]tgInlineButton{row}})
 		return
 	}
 	if turn.Status != imageStudioStatusSucceeded {
+		kb := tgTurnRetryKB(turn.ID, prompt)
+		if isStudioTurnCancelled(turn) {
+			text := fmt.Sprintf("🛑 <b>#%d 已取消</b> · %s\n<blockquote expandable>%s</blockquote>", turnNum, meta, tgEsc(truncateStudioRunes(prompt, 3200)))
+			_, _ = client.sendMessage(ctx, chatID, 0, text, kb)
+			return
+		}
 		errMsg := strings.TrimSpace(turn.ErrorMessage)
 		if errMsg == "" {
-			errMsg = "生成失败或已取消"
+			errMsg = "生成失败"
 		}
 		text := fmt.Sprintf("❌ <b>#%d 生成失败</b> · %s\n<blockquote expandable>%s</blockquote>\n原因：%s", turnNum, meta, tgEsc(truncateStudioRunes(prompt, 2800)), tgEsc(truncateStudioRunes(errMsg, 400)))
-		_, _ = client.sendMessage(ctx, chatID, 0, text, &tgInlineKeyboard{
-			InlineKeyboard: [][]tgInlineButton{{{Text: "🔄 重试", CallbackData: fmt.Sprintf("tg:r:%d", turn.ID)}}},
-		})
+		_, _ = client.sendMessage(ctx, chatID, 0, text, kb)
 		return
 	}
 	if len(turn.OutputAssets) == 0 {
 		text := fmt.Sprintf("⚠️ <b>#%d 无输出文件</b> · %s\n<blockquote expandable>%s</blockquote>", turnNum, meta, tgEsc(truncateStudioRunes(prompt, 3200)))
-		_, _ = client.sendMessage(ctx, chatID, 0, text, &tgInlineKeyboard{
-			InlineKeyboard: [][]tgInlineButton{{{Text: "🔄 重试", CallbackData: fmt.Sprintf("tg:r:%d", turn.ID)}}},
-		})
+		_, _ = client.sendMessage(ctx, chatID, 0, text, tgTurnRetryKB(turn.ID, prompt))
 		return
 	}
 
@@ -447,7 +448,11 @@ func (s *TelegramMediaBotService) sendHistoryTurn(ctx context.Context, client *t
 	longPrompt := len([]rune(prompt)) > 320
 	if longPrompt {
 		pText := fmt.Sprintf("💬 <b>#%d 提示词</b> · %s\n<blockquote expandable>%s</blockquote>", turnNum, meta, tgEsc(truncateStudioRunes(prompt, 3600)))
-		_, _ = client.sendMessage(ctx, chatID, 0, pText, nil)
+		var pKB *tgInlineKeyboard
+		if btn, ok := tgCopyPromptButton(turn.ID, prompt); ok {
+			pKB = &tgInlineKeyboard{InlineKeyboard: [][]tgInlineButton{{btn}}}
+		}
+		_, _ = client.sendMessage(ctx, chatID, 0, pText, pKB)
 		if !tgSleep(ctx, s.replayDelay) {
 			return
 		}
@@ -462,9 +467,11 @@ func (s *TelegramMediaBotService) sendHistoryTurn(ctx context.Context, client *t
 
 	if turn.MediaType == imageStudioMediaVideo || isStudioVideoMime(turn.OutputAssets[0].MimeType) {
 		asset := turn.OutputAssets[0]
-		kb := &tgInlineKeyboard{InlineKeyboard: [][]tgInlineButton{
-			{{Text: "🔄 重新生成", CallbackData: fmt.Sprintf("tg:r:%d", turn.ID)}, {Text: "🗑️ 删除", CallbackData: fmt.Sprintf("tg:d:%d", turn.ID)}},
-		}}
+		vidRow := tgAppendCopyPromptButton([]tgInlineButton{
+			{Text: "🔄 重新生成", CallbackData: fmt.Sprintf("tg:r:%d", turn.ID)},
+		}, turn.ID, prompt)
+		vidRow = append(vidRow, tgInlineButton{Text: "🗑️ 删除", CallbackData: fmt.Sprintf("tg:d:%d", turn.ID)})
+		kb := &tgInlineKeyboard{InlineKeyboard: [][]tgInlineButton{vidRow}}
 		fp, _, sz, err := s.studioSvc.ReadLocalAsset(asset.LocalKey)
 		if err == nil && sz <= telegramMaxUploadBytes {
 			if sent, sErr := client.sendFile(ctx, "sendVideo", "video", chatID, 0, fp, buildCaption("🎬"), map[string]string{"supports_streaming": "true"}, kb); sErr == nil {
@@ -484,7 +491,7 @@ func (s *TelegramMediaBotService) sendHistoryTurn(ctx context.Context, client *t
 
 	if len(turn.OutputAssets) == 1 {
 		asset := turn.OutputAssets[0]
-		kb := tgSingleImageActionKB(turn.ID, 0, isAdmin)
+		kb := tgSingleImageActionKB(turn.ID, 0, prompt, isAdmin)
 		fp, _, sz, err := s.studioSvc.ReadLocalAsset(asset.LocalKey)
 		if err == nil {
 			if preview := s.resolvePreviewPhotoPath(asset.LocalKey, fp, sz); preview != "" {
@@ -526,15 +533,17 @@ func (s *TelegramMediaBotService) sendHistoryTurn(ctx context.Context, client *t
 			origRow = append(origRow, tgInlineButton{Text: fmt.Sprintf("📎 原图#%d", i+1), CallbackData: fmt.Sprintf("tg:o:%d:%d", turn.ID, i)})
 			refRow = append(refRow, tgInlineButton{Text: fmt.Sprintf("📌 参考#%d", i+1), CallbackData: fmt.Sprintf("tg:u:%d:%d", turn.ID, i)})
 		}
-		rows := [][]tgInlineButton{origRow, refRow, {
+		actionRow := tgAppendCopyPromptButton([]tgInlineButton{
 			{Text: "🔄 重新生成", CallbackData: fmt.Sprintf("tg:r:%d", turn.ID)},
-			{Text: "🗑️ 删除", CallbackData: fmt.Sprintf("tg:d:%d", turn.ID)},
-		}}
+		}, turn.ID, prompt)
+		actionRow = append(actionRow, tgInlineButton{Text: "🗑️ 删除", CallbackData: fmt.Sprintf("tg:d:%d", turn.ID)})
+		rows := [][]tgInlineButton{origRow, refRow, actionRow}
 		_, _ = client.sendMessage(ctx, chatID, 0, fmt.Sprintf("<b>#%d</b> 共 <b>%d</b> 张图片", turnNum, len(turn.OutputAssets)), &tgInlineKeyboard{InlineKeyboard: rows})
 		return
 	}
+	missRow := tgAppendCopyPromptButton([]tgInlineButton{{Text: "🔄 重新生成", CallbackData: fmt.Sprintf("tg:r:%d", turn.ID)}}, turn.ID, prompt)
 	_, _ = client.sendMessage(ctx, chatID, 0, buildCaption("🖼️")+"\n（本轮图片文件已不存在）", &tgInlineKeyboard{
-		InlineKeyboard: [][]tgInlineButton{{{Text: "🔄 重新生成", CallbackData: fmt.Sprintf("tg:r:%d", turn.ID)}}},
+		InlineKeyboard: [][]tgInlineButton{missRow},
 	})
 }
 
@@ -622,7 +631,7 @@ func (s *TelegramMediaBotService) showGalleryPanel(ctx context.Context, client *
 	}
 
 	rows := tgIndexGridRows(idxButtons)
-	rows = append(rows, tgPagerRowWithIndicator("tg:g", "", clampedPage, totalPages)...)
+	rows = append(rows, tgPagerRowWithIndicator("tg:g", "", clampedPage, totalPages, "g")...)
 	rows = append(rows, []tgInlineButton{{Text: "⬅️ 返回设置", CallbackData: "tg:s:m"}})
 	kb := &tgInlineKeyboard{InlineKeyboard: rows}
 
@@ -685,7 +694,12 @@ func (s *TelegramMediaBotService) showGalleryDetail(ctx context.Context, client 
 		if pos > 0 {
 			navRow = append(navRow, tgInlineButton{Text: "◀️ 上一张", CallbackData: fmt.Sprintf("tg:gi:%d", pos-1)})
 		}
-		navRow = append(navRow, tgInlineButton{Text: fmt.Sprintf("%d/%d", pos+1, len(entries)), CallbackData: "tg:nop"})
+		ind := tgInlineButton{Text: fmt.Sprintf("%d/%d", pos+1, len(entries)), CallbackData: "tg:nop"}
+		if len(entries) >= 3 {
+			ind.Text = fmt.Sprintf("%d/%d ↩", pos+1, len(entries))
+			ind.CallbackData = fmt.Sprintf("tg:jp:gi:%d", len(entries))
+		}
+		navRow = append(navRow, ind)
 		if pos < len(entries)-1 {
 			navRow = append(navRow, tgInlineButton{Text: "下一张 ▶️", CallbackData: fmt.Sprintf("tg:gi:%d", pos+1)})
 		}
@@ -712,9 +726,9 @@ func (s *TelegramMediaBotService) showGalleryDetail(ctx context.Context, client 
 		manageRow = append(manageRow, tgInlineButton{Text: "🗑️ 删除", CallbackData: fmt.Sprintf("tg:gd:%d:%d", it.TurnID, pos)})
 		rows = append(rows, manageRow)
 	}
-	rows = append(rows, []tgInlineButton{
-		{Text: "🔲 返回画廊", CallbackData: fmt.Sprintf("tg:g:%d", backPage)},
-	})
+	bottomRow := tgAppendCopyPromptButton(nil, it.TurnID, it.Prompt)
+	bottomRow = append(bottomRow, tgInlineButton{Text: "🔲 返回画廊", CallbackData: fmt.Sprintf("tg:g:%d", backPage)})
+	rows = append(rows, bottomRow)
 	kb := &tgInlineKeyboard{InlineKeyboard: rows}
 
 	if isVid {
@@ -861,7 +875,7 @@ func (s *TelegramMediaBotService) renderPresetsMeta(presets []*ImageStudioPreset
 	if mode != "" {
 		suffix = ":" + mode
 	}
-	rows = append(rows, tgPagerRowWithIndicator("tg:pr", suffix, clampedPage, totalPages)...)
+	rows = append(rows, tgPagerRowWithIndicator("tg:pr", suffix, clampedPage, totalPages, "pr")...)
 
 	var modeRow []tgInlineButton
 	if mode == "v" {
@@ -971,7 +985,12 @@ func renderPresetDetailMeta(presets []*ImageStudioPreset, idx int, selected, isA
 		if idx > 0 {
 			nav = append(nav, tgInlineButton{Text: "◀️ 上一张", CallbackData: fmt.Sprintf("tg:pi:%d:%d", presets[idx-1].ID, (idx-1)/tgGridPageSize)})
 		}
-		nav = append(nav, tgInlineButton{Text: fmt.Sprintf("%d/%d", idx+1, len(presets)), CallbackData: "tg:nop"})
+		ind := tgInlineButton{Text: fmt.Sprintf("%d/%d", idx+1, len(presets)), CallbackData: "tg:nop"}
+		if len(presets) >= 3 {
+			ind.Text = fmt.Sprintf("%d/%d ↩", idx+1, len(presets))
+			ind.CallbackData = fmt.Sprintf("tg:jp:pi:%d", len(presets))
+		}
+		nav = append(nav, ind)
 		if idx < len(presets)-1 {
 			nav = append(nav, tgInlineButton{Text: "下一张 ▶️", CallbackData: fmt.Sprintf("tg:pi:%d:%d", presets[idx+1].ID, (idx+1)/tgGridPageSize)})
 		}
@@ -1242,7 +1261,7 @@ func (s *TelegramMediaBotService) showRefsPanel(ctx context.Context, client *tgC
 	}
 
 	rows := tgIndexGridRows(idxButtons)
-	rows = append(rows, tgPagerRowWithIndicator("tg:rf", "", clampedPage, totalPages)...)
+	rows = append(rows, tgPagerRowWithIndicator("tg:rf", "", clampedPage, totalPages, "rf")...)
 	rows = append(rows, []tgInlineButton{
 		{Text: "⭐ 选预设", CallbackData: "tg:pr:0"},
 		{Text: "🗑️ 全部清空", CallbackData: "tg:clrref:r"},

@@ -181,16 +181,24 @@ func (s *TelegramMediaBotService) handleMessage(ctx context.Context, client *tgC
 	}
 
 	triggered, cleanedText := s.isGroupTriggered(msg, rawText, botID, botUsername, isCmd)
+	if !triggered && msg.ReplyToMessage != nil && s.isPendingJumpPrompt(chatID, userID, msg.ReplyToMessage.MessageID) {
+		triggered = true
+		cleanedText = strings.TrimSpace(rawText)
+	}
 	if !triggered {
 		return
 	}
 
 	if isCmd {
+		s.clearPendingJump(ctx, client, chatID, userID)
 		s.dispatchCommand(ctx, client, msg, cmd, args, isAdmin)
 		return
 	}
 
 	fileID, thumbID, fileName := extractImageFileAndThumb(msg)
+	if fileID == "" && s.tryHandlePendingJump(ctx, client, msg, cleanedText, isAdmin) {
+		return
+	}
 	prompt := strings.TrimSpace(cleanedText)
 	if fileID != "" && prompt == "" {
 		st := s.getChatState(ctx, chatID)
@@ -359,7 +367,7 @@ func (s *TelegramMediaBotService) dispatchCommand(ctx context.Context, client *t
 	case "rename":
 		s.handleRenameCommand(ctx, client, msg, args)
 	case "sessions":
-		s.showSessionsPanel(ctx, client, chatID, 0, msg.MessageID, false, msg.Chat.Type, isAdmin, 0, false)
+		s.showSessionsPanel(ctx, client, chatID, 0, msg.MessageID, false, msg.Chat.Type, isAdmin, parseTGPageArg(args), false)
 	case "history":
 		st := s.getChatState(ctx, chatID)
 		if st.ActiveSessionID <= 0 {
@@ -376,9 +384,9 @@ func (s *TelegramMediaBotService) dispatchCommand(ctx context.Context, client *t
 			_, _ = client.sendMessage(ctx, chatID, msg.MessageID, "⏳ 正在同步历史记录，请稍候…", nil)
 		}
 	case "presets", "preset":
-		s.showPresetsPanel(ctx, client, chatID, 0, msg.MessageID, false, isAdmin, 0, "")
+		s.showPresetsPanel(ctx, client, chatID, 0, msg.MessageID, false, isAdmin, parseTGPageArg(args), "")
 	case "refs", "ref":
-		s.showRefsPanel(ctx, client, chatID, 0, msg.MessageID, false, isAdmin, 0)
+		s.showRefsPanel(ctx, client, chatID, 0, msg.MessageID, false, isAdmin, parseTGPageArg(args))
 	case "savepreset":
 		s.handleSavePresetCommand(ctx, client, msg, args, isAdmin)
 	case "clearrefs":
@@ -388,7 +396,7 @@ func (s *TelegramMediaBotService) dispatchCommand(ctx context.Context, client *t
 		s.saveChatState(ctx, chatID, st)
 		_, _ = client.sendMessage(ctx, chatID, msg.MessageID, "🗑️ 已清空所有暂存参考图与已选预设。", nil)
 	case "gallery":
-		s.showGalleryPanel(ctx, client, chatID, 0, msg.MessageID, false, msg.Chat.Type, isAdmin, 0)
+		s.showGalleryPanel(ctx, client, chatID, 0, msg.MessageID, false, msg.Chat.Type, isAdmin, parseTGPageArg(args))
 	case "allow", "revoke", "allowgroup", "revokegroup", "users":
 		if !isAdmin {
 			_, _ = client.sendMessage(ctx, chatID, msg.MessageID, "🔒 仅管理员可执行该命令。", nil)
@@ -413,7 +421,7 @@ func (s *TelegramMediaBotService) sendHelp(ctx context.Context, client *tgClient
 	b.WriteString("<code>/model 模型名</code> — 自定义模型（<code>auto</code> 清除）\n")
 	b.WriteString("<code>/new</code> · <code>/sessions</code> · <code>/history</code> · <code>/rename 标题</code> — 会话与历史同步\n")
 	b.WriteString("<code>/presets</code> · <code>/refs</code> · <code>/clearrefs</code> — 预设与参考图预览\n")
-	b.WriteString("<code>/gallery</code> — 浏览可视媒体画廊\n")
+	b.WriteString("<code>/gallery [页码]</code> — 浏览可视媒体画廊（多页可点页码跳转）\n")
 	b.WriteString("<code>/id</code> — 查看你的 ID 与群组 ID\n")
 	if isAdmin {
 		b.WriteString("\n<b>管理员命令</b>\n")
@@ -855,10 +863,12 @@ func (s *TelegramMediaBotService) startGeneration(ctx context.Context, client *t
 	if statusMsg != nil {
 		statusMsgID = statusMsg.MessageID
 	}
+	s.beginWatchTurn(res.Turn.ID)
 	go s.watchTurnAndDeliver(ctx, client, chatID, msg.MessageID, statusMsgID, res.Turn.ID, st.DeliveryMode, isAdmin)
 }
 
 func (s *TelegramMediaBotService) watchTurnAndDeliver(ctx context.Context, client *tgClient, chatID, replyToID, statusMsgID, turnID int64, deliveryMode string, isAdmin bool) {
+	defer s.endWatchTurn(turnID)
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
 	lastAction := time.Time{}
@@ -890,17 +900,22 @@ func (s *TelegramMediaBotService) watchTurnAndDeliver(ctx context.Context, clien
 			client.deleteMessage(ctx, chatID, statusMsgID)
 		}
 		if turn.Status != imageStudioStatusSucceeded {
-			errText := turn.ErrorMessage
-			if errText == "" {
-				errText = "生成失败或已取消"
+			if s.endWatchTurn(turn.ID) {
+				return
 			}
-			kb := &tgInlineKeyboard{InlineKeyboard: [][]tgInlineButton{
-				{{Text: "🔄 重试", CallbackData: fmt.Sprintf("tg:r:%d", turn.ID)}},
-			}}
+			kb := tgTurnRetryKB(turn.ID, turn.Prompt)
+			msgText := "🛑 已取消生成。"
+			if !isStudioTurnCancelled(turn) {
+				errText := strings.TrimSpace(turn.ErrorMessage)
+				if errText == "" {
+					errText = "生成失败"
+				}
+				msgText = "❌ " + tgEsc(errText)
+			}
 			if statusMsgID > 0 {
-				_ = client.editMessageText(ctx, chatID, statusMsgID, "❌ "+tgEsc(errText), kb)
+				_ = client.editMessageText(ctx, chatID, statusMsgID, msgText, kb)
 			} else {
-				_, _ = client.sendMessage(ctx, chatID, replyToID, "❌ "+tgEsc(errText), kb)
+				_, _ = client.sendMessage(ctx, chatID, replyToID, msgText, kb)
 			}
 			return
 		}
@@ -922,9 +937,11 @@ func (s *TelegramMediaBotService) deliverTurnOutputs(ctx context.Context, client
 
 	if turn.MediaType == imageStudioMediaVideo || isStudioVideoMime(turn.OutputAssets[0].MimeType) {
 		asset := turn.OutputAssets[0]
-		kb := &tgInlineKeyboard{InlineKeyboard: [][]tgInlineButton{
-			{{Text: "🔄 重新生成", CallbackData: fmt.Sprintf("tg:r:%d", turn.ID)}, {Text: "🗑️ 删除", CallbackData: fmt.Sprintf("tg:d:%d", turn.ID)}},
-		}}
+		vidRow := tgAppendCopyPromptButton([]tgInlineButton{
+			{Text: "🔄 重新生成", CallbackData: fmt.Sprintf("tg:r:%d", turn.ID)},
+		}, turn.ID, turn.Prompt)
+		vidRow = append(vidRow, tgInlineButton{Text: "🗑️ 删除", CallbackData: fmt.Sprintf("tg:d:%d", turn.ID)})
+		kb := &tgInlineKeyboard{InlineKeyboard: [][]tgInlineButton{vidRow}}
 		fullPath, _, sizeBytes, err := s.studioSvc.ReadLocalAsset(asset.LocalKey)
 		if err == nil && sizeBytes <= telegramMaxUploadBytes {
 			sent, sErr := client.sendFile(ctx, "sendVideo", "video", chatID, replyToID, fullPath, caption, map[string]string{"supports_streaming": "true"}, kb)
@@ -947,19 +964,7 @@ func (s *TelegramMediaBotService) deliverTurnOutputs(ctx context.Context, client
 
 	if len(turn.OutputAssets) == 1 {
 		asset := turn.OutputAssets[0]
-		row1 := []tgInlineButton{
-			{Text: "📎 原图", CallbackData: fmt.Sprintf("tg:o:%d:0", turn.ID)},
-			{Text: "📌 设参考", CallbackData: fmt.Sprintf("tg:u:%d:0", turn.ID)},
-			{Text: "🎬 转视频", CallbackData: fmt.Sprintf("tg:v:%d:0", turn.ID)},
-		}
-		row2 := []tgInlineButton{
-			{Text: "🔄 重生成", CallbackData: fmt.Sprintf("tg:r:%d", turn.ID)},
-		}
-		if isAdmin {
-			row2 = append(row2, tgInlineButton{Text: "⭐ 存预设", CallbackData: fmt.Sprintf("tg:sp:%d:0", turn.ID)})
-		}
-		row2 = append(row2, tgInlineButton{Text: "🗑️ 删除", CallbackData: fmt.Sprintf("tg:d:%d", turn.ID)})
-		kb := &tgInlineKeyboard{InlineKeyboard: [][]tgInlineButton{row1, row2}}
+		kb := tgSingleImageActionKB(turn.ID, 0, turn.Prompt, isAdmin)
 
 		fullPath, _, sizeBytes, err := s.studioSvc.ReadLocalAsset(asset.LocalKey)
 		if err != nil {
@@ -1019,10 +1024,11 @@ func (s *TelegramMediaBotService) deliverTurnOutputs(ctx context.Context, client
 		origRow = append(origRow, tgInlineButton{Text: fmt.Sprintf("📎 原图#%d", i+1), CallbackData: fmt.Sprintf("tg:o:%d:%d", turn.ID, i)})
 		refRow = append(refRow, tgInlineButton{Text: fmt.Sprintf("📌 参考#%d", i+1), CallbackData: fmt.Sprintf("tg:u:%d:%d", turn.ID, i)})
 	}
-	rows := [][]tgInlineButton{origRow, refRow, {
+	actionRow := tgAppendCopyPromptButton([]tgInlineButton{
 		{Text: "🔄 重新生成", CallbackData: fmt.Sprintf("tg:r:%d", turn.ID)},
-		{Text: "🗑️ 删除本轮", CallbackData: fmt.Sprintf("tg:d:%d", turn.ID)},
-	}}
+	}, turn.ID, turn.Prompt)
+	actionRow = append(actionRow, tgInlineButton{Text: "🗑️ 删除本轮", CallbackData: fmt.Sprintf("tg:d:%d", turn.ID)})
+	rows := [][]tgInlineButton{origRow, refRow, actionRow}
 	_, _ = client.sendMessage(ctx, chatID, replyToID, fmt.Sprintf("✅ 已生成 <b>%d</b> 张图片（%s）", len(turn.OutputAssets), caption), &tgInlineKeyboard{InlineKeyboard: rows})
 }
 
@@ -1036,6 +1042,18 @@ func (s *TelegramMediaBotService) buildExternalAssetLink(asset ImageStudioAsset)
 		return ""
 	}
 	return base + u
+}
+
+func parseTGPageArg(args string) int {
+	fields := strings.Fields(args)
+	if len(fields) == 0 {
+		return 0
+	}
+	n, err := strconv.Atoi(fields[0])
+	if err != nil || n < 1 {
+		return 0
+	}
+	return n - 1
 }
 
 func formatTGSpec(turn *ImageStudioTurn) string {

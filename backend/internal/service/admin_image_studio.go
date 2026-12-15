@@ -1016,6 +1016,10 @@ func (s *AdminImageStudioService) GetTurn(ctx context.Context, turnID int64) (*I
 	return s.decorateTurn(turn), nil
 }
 
+func isStudioTurnCancelled(turn *ImageStudioTurn) bool {
+	return turn != nil && turn.Status == imageStudioStatusFailed && turn.ErrorMessage == imageStudioCancelReason
+}
+
 func (s *AdminImageStudioService) CancelTurn(ctx context.Context, turnID int64) (*ImageStudioTurn, error) {
 	s.recoverStaleRunningTurns()
 	existing, err := s.repo.GetTurn(ctx, turnID)
@@ -1579,6 +1583,9 @@ func (s *AdminImageStudioService) runTurnAsync(
 	}
 
 	persistFailure := func(msg string) {
+		if errors.Is(taskCtx.Err(), context.Canceled) {
+			msg = imageStudioCancelReason
+		}
 		update.Status = imageStudioStatusFailed
 		update.ErrorMessage = truncateStudioRunes(msg, 500)
 		update.OutputAssets = []ImageStudioAsset{}

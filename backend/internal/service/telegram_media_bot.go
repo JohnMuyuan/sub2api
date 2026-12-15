@@ -27,6 +27,7 @@ const (
 	tgGridPageSize                   = 6
 	tgHistoryPageSize                = 5
 	tgAlbumDebounce                  = 900 * time.Millisecond
+	tgJumpTimeout                    = 5 * time.Minute
 )
 
 type TelegramMediaBotConfig struct {
@@ -139,6 +140,21 @@ type tgMsgAssetEntry struct {
 	localKeys []string
 }
 
+type tgJumpKey struct {
+	chatID int64
+	userID int64
+}
+
+type tgPendingJump struct {
+	Target       string
+	Mode         string
+	Total        int
+	PanelMsgID   int64
+	PanelIsMedia bool
+	PromptMsgID  int64
+	ExpiresAt    time.Time
+}
+
 type TelegramMediaBotService struct {
 	db          *sql.DB
 	settingRepo SettingRepository
@@ -158,16 +174,18 @@ type TelegramMediaBotService struct {
 	runWG       sync.WaitGroup
 	stopped     bool
 
-	stateMu     sync.Mutex
-	chatStates  map[int64]*tgChatState
-	albumMu     sync.Mutex
-	albums      map[string]*tgAlbumBuffer
-	msgAssetMu  sync.Mutex
-	msgAssets   map[int64]tgMsgAssetEntry
-	msgAssetSeq []int64
-	replayMu    sync.Mutex
-	replaying   map[int64]bool
-	replayDelay time.Duration
+	stateMu      sync.Mutex
+	chatStates   map[int64]*tgChatState
+	pendingJumps map[tgJumpKey]tgPendingJump
+	watchedTurns map[int64]bool
+	albumMu      sync.Mutex
+	albums       map[string]*tgAlbumBuffer
+	msgAssetMu   sync.Mutex
+	msgAssets    map[int64]tgMsgAssetEntry
+	msgAssetSeq  []int64
+	replayMu     sync.Mutex
+	replaying    map[int64]bool
+	replayDelay  time.Duration
 }
 
 func NewTelegramMediaBotService(
@@ -179,18 +197,20 @@ func NewTelegramMediaBotService(
 	cfg *config.Config,
 ) *TelegramMediaBotService {
 	return &TelegramMediaBotService{
-		db:          db,
-		settingRepo: settingRepo,
-		encryptor:   encryptor,
-		userRepo:    userRepo,
-		studioSvc:   studioSvc,
-		cfg:         cfg,
-		botCfg:      defaultTelegramMediaBotConfig(),
-		chatStates:  make(map[int64]*tgChatState),
-		albums:      make(map[string]*tgAlbumBuffer),
-		msgAssets:   make(map[int64]tgMsgAssetEntry),
-		replaying:   make(map[int64]bool),
-		replayDelay: 120 * time.Millisecond,
+		db:           db,
+		settingRepo:  settingRepo,
+		encryptor:    encryptor,
+		userRepo:     userRepo,
+		studioSvc:    studioSvc,
+		cfg:          cfg,
+		botCfg:       defaultTelegramMediaBotConfig(),
+		chatStates:   make(map[int64]*tgChatState),
+		pendingJumps: make(map[tgJumpKey]tgPendingJump),
+		watchedTurns: make(map[int64]bool),
+		albums:       make(map[string]*tgAlbumBuffer),
+		msgAssets:    make(map[int64]tgMsgAssetEntry),
+		replaying:    make(map[int64]bool),
+		replayDelay:  120 * time.Millisecond,
 	}
 }
 
@@ -803,6 +823,84 @@ func (s *TelegramMediaBotService) endReplay(chatID int64) {
 	s.replayMu.Lock()
 	delete(s.replaying, chatID)
 	s.replayMu.Unlock()
+}
+
+func (s *TelegramMediaBotService) setPendingJump(chatID, userID int64, p tgPendingJump) {
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	if s.pendingJumps == nil {
+		s.pendingJumps = make(map[tgJumpKey]tgPendingJump)
+	}
+	if len(s.pendingJumps) >= 256 {
+		now := time.Now()
+		for k, v := range s.pendingJumps {
+			if now.After(v.ExpiresAt) {
+				delete(s.pendingJumps, k)
+			}
+		}
+	}
+	s.pendingJumps[tgJumpKey{chatID: chatID, userID: userID}] = p
+}
+
+func (s *TelegramMediaBotService) peekPendingJump(chatID, userID int64) (tgPendingJump, bool) {
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	key := tgJumpKey{chatID: chatID, userID: userID}
+	p, ok := s.pendingJumps[key]
+	if !ok {
+		return tgPendingJump{}, false
+	}
+	if time.Now().After(p.ExpiresAt) {
+		delete(s.pendingJumps, key)
+		return tgPendingJump{}, false
+	}
+	return p, true
+}
+
+func (s *TelegramMediaBotService) isPendingJumpPrompt(chatID, userID, promptMsgID int64) bool {
+	if promptMsgID <= 0 {
+		return false
+	}
+	p, ok := s.peekPendingJump(chatID, userID)
+	return ok && p.PromptMsgID == promptMsgID
+}
+
+func (s *TelegramMediaBotService) clearPendingJump(ctx context.Context, client *tgClient, chatID, userID int64) {
+	s.stateMu.Lock()
+	key := tgJumpKey{chatID: chatID, userID: userID}
+	p, ok := s.pendingJumps[key]
+	if ok {
+		delete(s.pendingJumps, key)
+	}
+	s.stateMu.Unlock()
+	if ok && client != nil && p.PromptMsgID > 0 {
+		client.deleteMessage(ctx, chatID, p.PromptMsgID)
+	}
+}
+
+func (s *TelegramMediaBotService) beginWatchTurn(turnID int64) {
+	s.stateMu.Lock()
+	if s.watchedTurns == nil {
+		s.watchedTurns = make(map[int64]bool)
+	}
+	s.watchedTurns[turnID] = false
+	s.stateMu.Unlock()
+}
+
+func (s *TelegramMediaBotService) markWatchTurnCancelAcked(turnID int64) {
+	s.stateMu.Lock()
+	if _, ok := s.watchedTurns[turnID]; ok {
+		s.watchedTurns[turnID] = true
+	}
+	s.stateMu.Unlock()
+}
+
+func (s *TelegramMediaBotService) endWatchTurn(turnID int64) bool {
+	s.stateMu.Lock()
+	acked := s.watchedTurns[turnID]
+	delete(s.watchedTurns, turnID)
+	s.stateMu.Unlock()
+	return acked
 }
 
 func tgEsc(s string) string { return html.EscapeString(s) }

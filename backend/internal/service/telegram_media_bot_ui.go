@@ -41,10 +41,33 @@ func (s *TelegramMediaBotService) handleCallback(ctx context.Context, client *tg
 		client.answerCallback(ctx, cb.ID, "", false)
 		return
 	}
+	if parts[1] != "nop" {
+		s.clearPendingJump(ctx, client, chatID, userID)
+	}
 
 	switch parts[1] {
 	case "nop":
 		client.answerCallback(ctx, cb.ID, "", false)
+
+	case "jp":
+		if len(parts) < 4 {
+			client.answerCallback(ctx, cb.ID, "", false)
+			return
+		}
+		total, _ := strconv.Atoi(parts[3])
+		mode := ""
+		if len(parts) >= 5 {
+			mode = parts[4]
+		}
+		s.handleJumpPromptCallback(ctx, client, cb, chatID, chatType, msgID, isMedia, isAdmin, parts[2], total, mode)
+
+	case "cp":
+		if len(parts) < 3 {
+			client.answerCallback(ctx, cb.ID, "", false)
+			return
+		}
+		turnID, _ := strconv.ParseInt(parts[2], 10, 64)
+		s.handleCopyPromptCallback(ctx, client, cb, chatID, chatType, msgID, isAdmin, turnID)
 
 	case "s":
 		sub := "m"
@@ -547,15 +570,16 @@ func (s *TelegramMediaBotService) renderGroupPicker(ctx context.Context, chatID 
 		return "暂无可用分组，请先在后台配置。", backToSettingsKB()
 	}
 	start, end, totalPages := tgPageBounds(len(groups), page, tgPageSize)
+	clampedPage := start / tgPageSize
 	var rows [][]tgInlineButton
 	for _, g := range groups[start:end] {
 		selected := st.GroupID != nil && *st.GroupID == g.ID && st.RouteMode == imageStudioRouteGroup
 		label := fmt.Sprintf("%s%s (%s)", tgCheck(selected), g.Name, g.Platform)
 		rows = append(rows, []tgInlineButton{{Text: truncateStudioRunes(label, 48), CallbackData: fmt.Sprintf("tg:set:grp:%d", g.ID)}})
 	}
-	rows = append(rows, tgPagerRow("tg:s:grp", page, totalPages)...)
+	rows = append(rows, tgPagerRowWithIndicator("tg:s:grp", "", clampedPage, totalPages, "grp")...)
 	rows = append(rows, []tgInlineButton{{Text: "⬅️ 返回设置", CallbackData: "tg:s:m"}})
-	return fmt.Sprintf("<b>📦 选择目标分组</b>（%d/%d）", page+1, totalPages), &tgInlineKeyboard{InlineKeyboard: rows}
+	return fmt.Sprintf("<b>📦 选择目标分组</b>（%d/%d）", clampedPage+1, totalPages), &tgInlineKeyboard{InlineKeyboard: rows}
 }
 
 func (s *TelegramMediaBotService) renderAccountPicker(ctx context.Context, chatID int64, page int) (string, *tgInlineKeyboard) {
@@ -568,15 +592,16 @@ func (s *TelegramMediaBotService) renderAccountPicker(ctx context.Context, chatI
 		return "暂无可用账号。", backToSettingsKB()
 	}
 	start, end, totalPages := tgPageBounds(len(accounts), page, tgPageSize)
+	clampedPage := start / tgPageSize
 	var rows [][]tgInlineButton
 	for _, a := range accounts[start:end] {
 		selected := st.AccountID != nil && *st.AccountID == a.ID && st.RouteMode == imageStudioRouteAccount
 		label := fmt.Sprintf("%s%s (%s)", tgCheck(selected), a.Name, a.Platform)
 		rows = append(rows, []tgInlineButton{{Text: truncateStudioRunes(label, 48), CallbackData: fmt.Sprintf("tg:set:acc:%d", a.ID)}})
 	}
-	rows = append(rows, tgPagerRow("tg:s:acc", page, totalPages)...)
+	rows = append(rows, tgPagerRowWithIndicator("tg:s:acc", "", clampedPage, totalPages, "acc")...)
 	rows = append(rows, []tgInlineButton{{Text: "⬅️ 返回设置", CallbackData: "tg:s:m"}})
-	return fmt.Sprintf("<b>🔑 选择指定账号</b>（%d/%d）", page+1, totalPages), &tgInlineKeyboard{InlineKeyboard: rows}
+	return fmt.Sprintf("<b>🔑 选择指定账号</b>（%d/%d）", clampedPage+1, totalPages), &tgInlineKeyboard{InlineKeyboard: rows}
 }
 
 func (s *TelegramMediaBotService) renderModelPicker(ctx context.Context, chatID int64, isAdmin bool, page int) (string, *tgInlineKeyboard) {
@@ -589,11 +614,12 @@ func (s *TelegramMediaBotService) renderModelPicker(ctx context.Context, chatID 
 	var rows [][]tgInlineButton
 	if len(models) > 0 {
 		start, end, totalPages := tgPageBounds(len(models), page, tgPageSize)
+		clampedPage := start / tgPageSize
 		for i := start; i < end; i++ {
 			m := models[i]
 			rows = append(rows, []tgInlineButton{{Text: tgCheck(cur == m) + m, CallbackData: fmt.Sprintf("tg:set:mdl:%d", i)}})
 		}
-		rows = append(rows, tgPagerRow("tg:s:mdl", page, totalPages)...)
+		rows = append(rows, tgPagerRowWithIndicator("tg:s:mdl", "", clampedPage, totalPages, "mdl")...)
 	}
 	rows = append(rows, []tgInlineButton{{Text: "⬅️ 返回设置", CallbackData: "tg:s:m"}})
 	return fmt.Sprintf("<b>🤖 选择模型</b>（%s）\n也可发送 <code>/model 模型名</code> 手动指定。", tgEsc(targetLabel)), &tgInlineKeyboard{InlineKeyboard: rows}
@@ -695,12 +721,184 @@ func (s *TelegramMediaBotService) handleCancelCallback(ctx context.Context, clie
 		client.answerCallback(ctx, cb.ID, "无权取消", true)
 		return
 	}
-	if _, err := s.studioSvc.CancelTurn(ctx, turnID); err != nil {
+	updated, err := s.studioSvc.CancelTurn(ctx, turnID)
+	if err != nil {
 		client.answerCallback(ctx, cb.ID, "取消失败", true)
 		return
 	}
-	client.answerCallback(ctx, cb.ID, "已取消", false)
-	_ = client.editMessageText(ctx, chatID, msgID, "🛑 已取消生成。", nil)
+	if updated != nil && updated.Status == imageStudioStatusSucceeded {
+		client.answerCallback(ctx, cb.ID, "该任务已生成完成", false)
+		return
+	}
+	s.markWatchTurnCancelAcked(turnID)
+	kb := tgTurnRetryKB(turnID, turn.Prompt)
+	if updated != nil && updated.Status == imageStudioStatusFailed && !isStudioTurnCancelled(updated) {
+		errMsg := strings.TrimSpace(updated.ErrorMessage)
+		if errMsg == "" {
+			errMsg = "未知错误"
+		}
+		client.answerCallback(ctx, cb.ID, "任务在取消前已失败", false)
+		_ = client.editMessageText(ctx, chatID, msgID, "🛑 已取消等待（取消前上游已返回错误："+tgEsc(errMsg)+"）", kb)
+		return
+	}
+	client.answerCallback(ctx, cb.ID, "已取消生成", false)
+	_ = client.editMessageText(ctx, chatID, msgID, "🛑 已取消生成。", kb)
+}
+
+func (s *TelegramMediaBotService) handleCopyPromptCallback(ctx context.Context, client *tgClient, cb *tgCallbackQuery, chatID int64, chatType string, msgID int64, isAdmin bool, turnID int64) {
+	turn, err := s.studioSvc.GetTurn(ctx, turnID)
+	if err != nil || turn == nil {
+		client.answerCallback(ctx, cb.ID, "记录不存在", true)
+		return
+	}
+	if !s.canAccessSession(s.getChatState(ctx, chatID), chatType, isAdmin, turn.SessionID) {
+		client.answerCallback(ctx, cb.ID, "无权查看", true)
+		return
+	}
+	prompt := strings.TrimSpace(turn.Prompt)
+	if prompt == "" {
+		client.answerCallback(ctx, cb.ID, "该记录没有提示词", false)
+		return
+	}
+	chunks := splitTGPreChunks(prompt, 3800)
+	client.answerCallback(ctx, cb.ID, "已发送提示词，点代码块即可复制", false)
+	for i, chunk := range chunks {
+		reply := int64(0)
+		if i == 0 {
+			reply = msgID
+		}
+		_, _ = client.sendMessage(ctx, chatID, reply, "<pre>"+chunk+"</pre>", nil)
+	}
+}
+
+func tgJumpUnit(target string) (string, bool) {
+	switch target {
+	case "gi", "pi":
+		return "序号", true
+	case "g", "ss", "pr", "rf", "grp", "acc", "mdl":
+		return "页码", true
+	default:
+		return "", false
+	}
+}
+
+func (s *TelegramMediaBotService) handleJumpPromptCallback(ctx context.Context, client *tgClient, cb *tgCallbackQuery, chatID int64, chatType string, msgID int64, isMedia, isAdmin bool, target string, total int, mode string) {
+	unit, ok := tgJumpUnit(target)
+	if !ok || total < 2 {
+		client.answerCallback(ctx, cb.ID, "", false)
+		return
+	}
+	if !isAdmin && (target == "acc" || (target == "pr" && mode == "d")) {
+		client.answerCallback(ctx, cb.ID, "仅管理员可操作", true)
+		return
+	}
+	text := fmt.Sprintf("🔢 请输入要跳转的%s（1–%d），直接回复本消息即可（发送「取消」放弃）。", unit, total)
+	selective := chatType != "private"
+	if selective {
+		name := strings.TrimSpace(cb.From.FirstName)
+		if name == "" {
+			name = "你"
+		}
+		text = fmt.Sprintf("<a href=\"tg://user?id=%d\">%s</a> %s", cb.From.ID, tgEsc(name), text)
+	}
+	sent, err := client.sendForceReply(ctx, chatID, msgID, text, fmt.Sprintf("输入 1-%d 之间的%s", total, unit), selective)
+	if err != nil {
+		client.answerCallback(ctx, cb.ID, "发起跳转失败", true)
+		return
+	}
+	var promptMsgID int64
+	if sent != nil {
+		promptMsgID = sent.MessageID
+	}
+	s.setPendingJump(chatID, cb.From.ID, tgPendingJump{
+		Target:       target,
+		Mode:         mode,
+		Total:        total,
+		PanelMsgID:   msgID,
+		PanelIsMedia: isMedia,
+		PromptMsgID:  promptMsgID,
+		ExpiresAt:    time.Now().Add(tgJumpTimeout),
+	})
+	client.answerCallback(ctx, cb.ID, "", false)
+}
+
+func (s *TelegramMediaBotService) tryHandlePendingJump(ctx context.Context, client *tgClient, msg *tgMessage, cleanedText string, isAdmin bool) bool {
+	chatID := msg.Chat.ID
+	userID := msg.From.ID
+	p, ok := s.peekPendingJump(chatID, userID)
+	if !ok {
+		return false
+	}
+	isReply := msg.ReplyToMessage != nil && p.PromptMsgID > 0 && msg.ReplyToMessage.MessageID == p.PromptMsgID
+	if msg.Chat.Type != "private" && !isReply {
+		return false
+	}
+	raw := strings.TrimSpace(cleanedText)
+	if raw == "" {
+		return false
+	}
+	if raw == "取消" || strings.EqualFold(raw, "cancel") {
+		s.clearPendingJump(ctx, client, chatID, userID)
+		_, _ = client.sendMessage(ctx, chatID, msg.MessageID, "已取消跳转。", nil)
+		return true
+	}
+	unit, _ := tgJumpUnit(p.Target)
+	num, err := strconv.Atoi(raw)
+	if err != nil {
+		if isReply {
+			_, _ = client.sendMessage(ctx, chatID, msg.MessageID, fmt.Sprintf("请输入 1–%d 之间的整数%s，或发送「取消」。", p.Total, unit), nil)
+			return true
+		}
+		// Plain private-chat text is treated as a normal prompt instead of swallowing it.
+		s.clearPendingJump(ctx, client, chatID, userID)
+		return false
+	}
+	if num < 1 || num > p.Total {
+		_, _ = client.sendMessage(ctx, chatID, msg.MessageID, fmt.Sprintf("超出范围，请输入 1–%d 之间的%s（发送「取消」放弃）。", p.Total, unit), nil)
+		return true
+	}
+	s.clearPendingJump(ctx, client, chatID, userID)
+	s.executePendingJump(ctx, client, chatID, msg.Chat.Type, isAdmin, p, num-1)
+	return true
+}
+
+func (s *TelegramMediaBotService) executePendingJump(ctx context.Context, client *tgClient, chatID int64, chatType string, isAdmin bool, p tgPendingJump, idx int) {
+	switch p.Target {
+	case "g":
+		s.showGalleryPanel(ctx, client, chatID, p.PanelMsgID, 0, p.PanelIsMedia, chatType, isAdmin, idx)
+	case "gi":
+		s.showGalleryDetail(ctx, client, chatID, p.PanelMsgID, 0, p.PanelIsMedia, chatType, isAdmin, idx)
+	case "ss":
+		s.showSessionsPanel(ctx, client, chatID, p.PanelMsgID, 0, p.PanelIsMedia, chatType, isAdmin, idx, p.Mode == "d")
+	case "pr":
+		mode := p.Mode
+		if mode == "d" && !isAdmin {
+			mode = ""
+		}
+		s.showPresetsPanel(ctx, client, chatID, p.PanelMsgID, 0, p.PanelIsMedia, isAdmin, idx, mode)
+	case "pi":
+		presets, err := s.studioSvc.ListPresets(ctx)
+		if err != nil || len(presets) == 0 {
+			s.showPresetsPanel(ctx, client, chatID, p.PanelMsgID, 0, p.PanelIsMedia, isAdmin, 0, "")
+			return
+		}
+		pos := min(max(idx, 0), len(presets)-1)
+		s.showPresetDetail(ctx, client, chatID, p.PanelMsgID, 0, p.PanelIsMedia, isAdmin, presets[pos].ID, pos/tgGridPageSize)
+	case "rf":
+		s.showRefsPanel(ctx, client, chatID, p.PanelMsgID, 0, p.PanelIsMedia, isAdmin, idx)
+	case "grp":
+		text, kb := s.renderGroupPicker(ctx, chatID, isAdmin, idx)
+		s.replacePanelWithText(ctx, client, chatID, p.PanelMsgID, 0, p.PanelIsMedia, text, kb)
+	case "acc":
+		if !isAdmin {
+			return
+		}
+		text, kb := s.renderAccountPicker(ctx, chatID, idx)
+		s.replacePanelWithText(ctx, client, chatID, p.PanelMsgID, 0, p.PanelIsMedia, text, kb)
+	case "mdl":
+		text, kb := s.renderModelPicker(ctx, chatID, isAdmin, idx)
+		s.replacePanelWithText(ctx, client, chatID, p.PanelMsgID, 0, p.PanelIsMedia, text, kb)
+	}
 }
 
 func (s *TelegramMediaBotService) handleRetryCallback(ctx context.Context, client *tgClient, cb *tgCallbackQuery, chatID int64, chatType string, msgID, userID int64, isAdmin bool, turnID int64) {
@@ -855,24 +1053,7 @@ func tgPageBounds(total, page, size int) (start, end, totalPages int) {
 	return start, end, totalPages
 }
 
-func tgPagerRow(prefix string, page, totalPages int) [][]tgInlineButton {
-	if totalPages <= 1 {
-		return nil
-	}
-	var row []tgInlineButton
-	if page > 0 {
-		row = append(row, tgInlineButton{Text: "◀️ 上一页", CallbackData: fmt.Sprintf("%s:%d", prefix, page-1)})
-	}
-	if page < totalPages-1 {
-		row = append(row, tgInlineButton{Text: "下一页 ▶️", CallbackData: fmt.Sprintf("%s:%d", prefix, page+1)})
-	}
-	if len(row) == 0 {
-		return nil
-	}
-	return [][]tgInlineButton{row}
-}
-
-func tgPagerRowWithIndicator(prefix, suffix string, page, totalPages int) [][]tgInlineButton {
+func tgPagerRowWithIndicator(prefix, suffix string, page, totalPages int, jumpTarget string) [][]tgInlineButton {
 	if totalPages <= 1 {
 		return nil
 	}
@@ -880,7 +1061,12 @@ func tgPagerRowWithIndicator(prefix, suffix string, page, totalPages int) [][]tg
 	if page > 0 {
 		row = append(row, tgInlineButton{Text: "◀️ 上一页", CallbackData: fmt.Sprintf("%s:%d%s", prefix, page-1, suffix)})
 	}
-	row = append(row, tgInlineButton{Text: fmt.Sprintf("%d/%d", page+1, totalPages), CallbackData: "tg:nop"})
+	ind := tgInlineButton{Text: fmt.Sprintf("%d/%d", page+1, totalPages), CallbackData: "tg:nop"}
+	if totalPages >= 3 && jumpTarget != "" {
+		ind.Text = fmt.Sprintf("%d/%d ↩", page+1, totalPages)
+		ind.CallbackData = fmt.Sprintf("tg:jp:%s:%d%s", jumpTarget, totalPages, suffix)
+	}
+	row = append(row, ind)
 	if page < totalPages-1 {
 		row = append(row, tgInlineButton{Text: "下一页 ▶️", CallbackData: fmt.Sprintf("%s:%d%s", prefix, page+1, suffix)})
 	}
@@ -903,17 +1089,81 @@ func tgIndexGridRows(buttons []tgInlineButton) [][]tgInlineButton {
 	return rows
 }
 
-func tgSingleImageActionKB(turnID int64, assetIdx int, isAdmin bool) *tgInlineKeyboard {
+func tgUTF16Len(s string) int {
+	n := 0
+	for _, r := range s {
+		if r > 0xFFFF {
+			n += 2
+		} else {
+			n++
+		}
+	}
+	return n
+}
+
+func tgCopyPromptButton(turnID int64, prompt string) (tgInlineButton, bool) {
+	trimmed := strings.TrimSpace(prompt)
+	if trimmed == "" {
+		return tgInlineButton{}, false
+	}
+	if tgUTF16Len(trimmed) <= telegramMaxCopyTextUTF16 {
+		return tgInlineButton{Text: "📋 复制提示词", CopyText: &tgCopyTextButton{Text: trimmed}}, true
+	}
+	return tgInlineButton{Text: "📋 复制提示词", CallbackData: fmt.Sprintf("tg:cp:%d", turnID)}, true
+}
+
+func tgAppendCopyPromptButton(row []tgInlineButton, turnID int64, prompt string) []tgInlineButton {
+	if btn, ok := tgCopyPromptButton(turnID, prompt); ok {
+		row = append(row, btn)
+	}
+	return row
+}
+
+func tgTurnRetryKB(turnID int64, prompt string) *tgInlineKeyboard {
+	row := tgAppendCopyPromptButton([]tgInlineButton{
+		{Text: "🔄 重试", CallbackData: fmt.Sprintf("tg:r:%d", turnID)},
+	}, turnID, prompt)
+	return &tgInlineKeyboard{InlineKeyboard: [][]tgInlineButton{row}}
+}
+
+// splitTGPreChunks HTML-escapes s and splits it into UTF-16-bounded pieces so
+// neither HTML entities nor enclosing <pre> tags can ever be truncated.
+func splitTGPreChunks(s string, maxUnits int) []string {
+	var chunks []string
+	var cur strings.Builder
+	curUnits := 0
+	for _, r := range s {
+		esc := tgEsc(string(r))
+		u := tgUTF16Len(esc)
+		if curUnits > 0 && curUnits+u > maxUnits {
+			chunks = append(chunks, cur.String())
+			cur.Reset()
+			curUnits = 0
+		}
+		cur.WriteString(esc)
+		curUnits += u
+	}
+	if cur.Len() > 0 {
+		chunks = append(chunks, cur.String())
+	}
+	return chunks
+}
+
+func tgSingleImageActionKB(turnID int64, assetIdx int, prompt string, isAdmin bool) *tgInlineKeyboard {
 	row1 := []tgInlineButton{
 		{Text: "📎 原图", CallbackData: fmt.Sprintf("tg:o:%d:%d", turnID, assetIdx)},
 		{Text: "📌 设参考", CallbackData: fmt.Sprintf("tg:u:%d:%d", turnID, assetIdx)},
 		{Text: "🎬 转视频", CallbackData: fmt.Sprintf("tg:v:%d:%d", turnID, assetIdx)},
 	}
-	row2 := []tgInlineButton{
+	row2 := tgAppendCopyPromptButton([]tgInlineButton{
 		{Text: "🔄 重生成", CallbackData: fmt.Sprintf("tg:r:%d", turnID)},
-	}
+	}, turnID, prompt)
 	if isAdmin {
-		row2 = append(row2, tgInlineButton{Text: "⭐ 存预设", CallbackData: fmt.Sprintf("tg:sp:%d:%d", turnID, assetIdx)})
+		row3 := []tgInlineButton{
+			{Text: "⭐ 存预设", CallbackData: fmt.Sprintf("tg:sp:%d:%d", turnID, assetIdx)},
+			{Text: "🗑️ 删除", CallbackData: fmt.Sprintf("tg:d:%d", turnID)},
+		}
+		return &tgInlineKeyboard{InlineKeyboard: [][]tgInlineButton{row1, row2, row3}}
 	}
 	row2 = append(row2, tgInlineButton{Text: "🗑️ 删除", CallbackData: fmt.Sprintf("tg:d:%d", turnID)})
 	return &tgInlineKeyboard{InlineKeyboard: [][]tgInlineButton{row1, row2}}

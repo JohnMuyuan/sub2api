@@ -619,3 +619,231 @@ func TestTelegramBotVisualGallerySessionsPresetsAndRefs(t *testing.T) {
 	}
 	require.Zero(t, svc.getChatState(ctx, 200).ActiveSessionID)
 }
+
+func TestTelegramBotPageJumpCopyPromptAndCancel(t *testing.T) {
+	svc, repo, fake, studioDir := setupTelegramVisualBot(t)
+	ctx := context.Background()
+	writeTestPNG(t, filepath.Join(studioDir, "p.png"), 64, 64, color.RGBA{R: 20, G: 180, B: 90, A: 255})
+
+	sess, err := repo.CreateSession(ctx, &ImageStudioSession{
+		Title:     "分页与复制测试",
+		MediaType: imageStudioMediaImage,
+		Model:     "gpt-image-1.5",
+	})
+	require.NoError(t, err)
+
+	longPrompt := strings.Repeat("高精细<测试>&🎨", 35) // >256 UTF-16 units with HTML chars and emoji
+	for i := 1; i <= 13; i++ {
+		prompt := fmt.Sprintf("短提示词 #%d", i)
+		if i == 13 {
+			prompt = longPrompt
+		}
+		_, err = repo.CreateTurn(ctx, &ImageStudioTurn{
+			SessionID:    sess.ID,
+			MediaType:    imageStudioMediaImage,
+			Prompt:       prompt,
+			Model:        "gpt-image-1.5",
+			AspectRatio:  "1:1",
+			ImageSize:    "1K",
+			Status:       imageStudioStatusSucceeded,
+			OutputAssets: []ImageStudioAsset{{LocalKey: "p.png", MimeType: "image/png"}},
+		})
+		require.NoError(t, err)
+	}
+
+	adminMsg := func(id int64, text string, replyTo *tgMessage) tgUpdate {
+		return tgUpdate{Message: &tgMessage{
+			MessageID:      id,
+			From:           &tgUser{ID: 100, FirstName: "Admin"},
+			Chat:           tgChat{ID: 100, Type: "private"},
+			Text:           text,
+			ReplyToMessage: replyTo,
+		}}
+	}
+	adminCB := func(data string, msgID int64, isPhoto bool) tgUpdate {
+		m := &tgMessage{MessageID: msgID, Chat: tgChat{ID: 100, Type: "private"}}
+		if isPhoto {
+			m.Photo = []tgPhotoSize{{FileID: "p", Width: 64, Height: 64}}
+		}
+		return tgUpdate{CallbackQuery: &tgCallbackQuery{ID: "cb", From: tgUser{ID: 100, FirstName: "Admin"}, Message: m, Data: data}}
+	}
+
+	// 1. /gallery 2 jumps straight to page 2/3, and 3-page indicator is clickable (tg:jp:g:3).
+	fake.reset()
+	svc.handleUpdate(ctx, fake.client, adminMsg(1, "/gallery 2", nil))
+	var gCall recordedTGCall
+	for _, c := range fake.snapshot() {
+		if c.Method == "sendPhoto" {
+			gCall = c
+		}
+	}
+	require.Contains(t, gCall.caption(), "2/3")
+	var jumpBtn tgInlineButton
+	for _, row := range gCall.keyboard() {
+		for _, btn := range row {
+			if strings.HasPrefix(btn.CallbackData, "tg:jp:g:") {
+				jumpBtn = btn
+			}
+		}
+	}
+	require.Equal(t, "tg:jp:g:3", jumpBtn.CallbackData)
+	require.Equal(t, "2/3 ↩", jumpBtn.Text)
+
+	// 2. Clicking indicator sends force_reply; out-of-range keeps pending; valid number updates panel in place.
+	fake.reset()
+	svc.handleUpdate(ctx, fake.client, adminCB("tg:jp:g:3", 200, true))
+	var promptCall recordedTGCall
+	for _, c := range fake.snapshot() {
+		if c.Method == "sendMessage" {
+			promptCall = c
+		}
+	}
+	rm, ok := promptCall.JSON["reply_markup"].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, true, rm["force_reply"])
+	pendingJump, ok := svc.peekPendingJump(100, 100)
+	require.True(t, ok)
+	promptID := pendingJump.PromptMsgID
+	require.Greater(t, promptID, int64(0))
+
+	fake.reset()
+	svc.handleUpdate(ctx, fake.client, adminMsg(2, "9", &tgMessage{MessageID: promptID}))
+	require.Contains(t, fake.snapshot()[0].text(), "超出范围")
+	_, stillPending := svc.peekPendingJump(100, 100)
+	require.True(t, stillPending)
+
+	fake.reset()
+	svc.handleUpdate(ctx, fake.client, adminMsg(3, "3", &tgMessage{MessageID: promptID}))
+	var jumped, deletedPrompt bool
+	for _, c := range fake.snapshot() {
+		if c.Method == "editMessageMedia" && strings.Contains(c.caption(), "3/3") {
+			jumped = true
+		}
+		if c.Method == "deleteMessage" && c.JSON["message_id"] == float64(promptID) {
+			deletedPrompt = true
+		}
+	}
+	require.True(t, jumped)
+	require.True(t, deletedPrompt)
+
+	// 3. Clicking indicator then sending "取消" aborts jump cleanly.
+	svc.handleUpdate(ctx, fake.client, adminCB("tg:jp:g:3", 200, true))
+	fake.reset()
+	svc.handleUpdate(ctx, fake.client, adminMsg(4, "取消", nil))
+	var sawCancelJump bool
+	for _, c := range fake.snapshot() {
+		if c.Method == "sendMessage" && strings.Contains(c.text(), "已取消跳转") {
+			sawCancelJump = true
+		}
+	}
+	require.True(t, sawCancelJump)
+	_, stillPending = svc.peekPendingJump(100, 100)
+	require.False(t, stillPending)
+
+	// 4. Short prompt uses copy_text (no callback_data); long prompt uses tg:cp and sends escaped <pre>.
+	shortBtn, ok := tgCopyPromptButton(1, "短提示词 #1")
+	require.True(t, ok)
+	require.NotNil(t, shortBtn.CopyText)
+	require.Equal(t, "短提示词 #1", shortBtn.CopyText.Text)
+	require.Empty(t, shortBtn.CallbackData)
+
+	longBtn, ok := tgCopyPromptButton(13, longPrompt)
+	require.True(t, ok)
+	require.Nil(t, longBtn.CopyText)
+	require.Equal(t, "tg:cp:13", longBtn.CallbackData)
+
+	fake.reset()
+	svc.handleUpdate(ctx, fake.client, adminCB("tg:cp:13", 205, true))
+	var preText string
+	for _, c := range fake.snapshot() {
+		if c.Method == "sendMessage" {
+			preText = c.text()
+		}
+	}
+	require.True(t, strings.HasPrefix(preText, "<pre>"))
+	require.True(t, strings.HasSuffix(preText, "</pre>"))
+	require.Contains(t, preText, "&lt;测试&gt;&amp;🎨")
+
+	chunks := splitTGPreChunks(strings.Repeat("<>&🎨", 60), 100)
+	require.Greater(t, len(chunks), 1)
+	for _, ch := range chunks {
+		require.LessOrEqual(t, tgUTF16Len(ch), 100)
+	}
+	require.Equal(t, tgEsc(strings.Repeat("<>&🎨", 60)), strings.Join(chunks, ""))
+
+	// 5. Cancel while running shows 🛑 已取消生成。 and watcher does not overwrite it.
+	runningTurn, err := repo.CreateTurn(ctx, &ImageStudioTurn{
+		SessionID: sess.ID, MediaType: imageStudioMediaImage, Prompt: "运行中提示词",
+		Model: "gpt-image-1.5", Status: imageStudioStatusRunning,
+	})
+	require.NoError(t, err)
+	svc.beginWatchTurn(runningTurn.ID)
+	fake.reset()
+	svc.handleUpdate(ctx, fake.client, adminCB(fmt.Sprintf("tg:c:%d", runningTurn.ID), 300, false))
+	var cancelEdit recordedTGCall
+	for _, c := range fake.snapshot() {
+		if c.Method == "editMessageText" {
+			cancelEdit = c
+		}
+	}
+	require.Equal(t, "🛑 已取消生成。", cancelEdit.text())
+	fake.reset()
+	svc.watchTurnAndDeliver(ctx, fake.client, 100, 10, 300, runningTurn.ID, tgDeliveryPreview, true)
+	require.Empty(t, fake.snapshot())
+
+	// 6. External cancel (e.g. from web UI) renders 🛑 已取消生成。 instead of ❌ generation cancelled.
+	extCancelled, err := repo.CreateTurn(ctx, &ImageStudioTurn{
+		SessionID: sess.ID, MediaType: imageStudioMediaImage, Prompt: "网页取消",
+		Model: "gpt-image-1.5", Status: imageStudioStatusFailed, ErrorMessage: imageStudioCancelReason,
+	})
+	require.NoError(t, err)
+	svc.beginWatchTurn(extCancelled.ID)
+	fake.reset()
+	svc.watchTurnAndDeliver(ctx, fake.client, 100, 10, 301, extCancelled.ID, tgDeliveryPreview, true)
+	require.Len(t, fake.snapshot(), 1)
+	require.Equal(t, "🛑 已取消生成。", fake.snapshot()[0].text())
+
+	// 7. Cancel on a turn that already failed with 502 explains it clearly and watcher skips overwriting.
+	failed502, err := repo.CreateTurn(ctx, &ImageStudioTurn{
+		SessionID: sess.ID, MediaType: imageStudioMediaImage, Prompt: "502 提示词",
+		Model: "gpt-image-1.5", Status: imageStudioStatusFailed, ErrorMessage: "upstream returned 502: error code: 502",
+	})
+	require.NoError(t, err)
+	svc.beginWatchTurn(failed502.ID)
+	fake.reset()
+	svc.handleUpdate(ctx, fake.client, adminCB(fmt.Sprintf("tg:c:%d", failed502.ID), 302, false))
+	var edit502 recordedTGCall
+	for _, c := range fake.snapshot() {
+		if c.Method == "editMessageText" {
+			edit502 = c
+		}
+	}
+	require.Contains(t, edit502.text(), "取消前上游已返回错误")
+	require.Contains(t, edit502.text(), "502")
+	fake.reset()
+	svc.watchTurnAndDeliver(ctx, fake.client, 100, 10, 302, failed502.ID, tgDeliveryPreview, true)
+	require.Empty(t, fake.snapshot())
+
+	// 8. Cancel on an already-succeeded turn does not overwrite the status message.
+	doneTurn, err := repo.CreateTurn(ctx, &ImageStudioTurn{
+		SessionID: sess.ID, MediaType: imageStudioMediaImage, Prompt: "已完成",
+		Model: "gpt-image-1.5", Status: imageStudioStatusSucceeded,
+		OutputAssets: []ImageStudioAsset{{LocalKey: "p.png", MimeType: "image/png"}},
+	})
+	require.NoError(t, err)
+	fake.reset()
+	svc.handleUpdate(ctx, fake.client, adminCB(fmt.Sprintf("tg:c:%d", doneTurn.ID), 303, false))
+	for _, c := range fake.snapshot() {
+		require.NotEqual(t, "editMessageText", c.Method)
+		if c.Method == "answerCallbackQuery" {
+			require.Equal(t, "该任务已生成完成", c.JSON["text"])
+		}
+	}
+
+	// 9. History replay renders cancelled turns with 🛑 instead of ❌.
+	fake.reset()
+	svc.sendHistoryTurn(ctx, fake.client, 100, extCancelled, 1, true)
+	require.Len(t, fake.snapshot(), 1)
+	require.Contains(t, fake.snapshot()[0].text(), "🛑 <b>#1 已取消</b>")
+	require.NotContains(t, fake.snapshot()[0].text(), "generation cancelled")
+}
