@@ -1,0 +1,432 @@
+package service
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"mime/multipart"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+)
+
+const (
+	telegramAPIBaseURL        = "https://api.telegram.org"
+	telegramMaxDownloadBytes  = 20 << 20
+	telegramMaxPhotoBytes     = 10 << 20
+	telegramMaxUploadBytes    = 50 << 20
+	telegramPollTimeoutSecond = 30
+)
+
+type tgClient struct {
+	token      string
+	apiBase    string
+	httpClient *http.Client
+	pollClient *http.Client
+}
+
+func newTGClient(token, proxyURL string) (*tgClient, error) {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	if raw := strings.TrimSpace(proxyURL); raw != "" {
+		u, err := url.Parse(raw)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https" && u.Scheme != "socks5" && u.Scheme != "socks5h") || u.Host == "" {
+			return nil, fmt.Errorf("invalid proxy_url: expected http(s):// or socks5(h)://")
+		}
+		transport.Proxy = http.ProxyURL(u)
+	}
+	return &tgClient{
+		token:      strings.TrimSpace(token),
+		apiBase:    telegramAPIBaseURL,
+		httpClient: &http.Client{Transport: transport, Timeout: 2 * time.Minute},
+		pollClient: &http.Client{Transport: transport, Timeout: time.Duration(telegramPollTimeoutSecond+20) * time.Second},
+	}, nil
+}
+
+type tgAPIResponse struct {
+	OK          bool            `json:"ok"`
+	Result      json.RawMessage `json:"result"`
+	Description string          `json:"description"`
+	ErrorCode   int             `json:"error_code"`
+}
+
+type tgUser struct {
+	ID        int64  `json:"id"`
+	IsBot     bool   `json:"is_bot"`
+	FirstName string `json:"first_name"`
+	Username  string `json:"username"`
+}
+
+type tgChat struct {
+	ID    int64  `json:"id"`
+	Type  string `json:"type"`
+	Title string `json:"title"`
+}
+
+type tgPhotoSize struct {
+	FileID   string `json:"file_id"`
+	Width    int    `json:"width"`
+	Height   int    `json:"height"`
+	FileSize int64  `json:"file_size"`
+}
+
+type tgDocument struct {
+	FileID   string `json:"file_id"`
+	FileName string `json:"file_name"`
+	MimeType string `json:"mime_type"`
+	FileSize int64  `json:"file_size"`
+}
+
+type tgMessage struct {
+	MessageID       int64         `json:"message_id"`
+	From            *tgUser       `json:"from"`
+	Chat            tgChat        `json:"chat"`
+	Text            string        `json:"text"`
+	Caption         string        `json:"caption"`
+	Photo           []tgPhotoSize `json:"photo"`
+	Document        *tgDocument   `json:"document"`
+	MediaGroupID    string        `json:"media_group_id"`
+	ReplyToMessage  *tgMessage    `json:"reply_to_message"`
+}
+
+type tgCallbackQuery struct {
+	ID      string     `json:"id"`
+	From    tgUser     `json:"from"`
+	Message *tgMessage `json:"message"`
+	Data    string     `json:"data"`
+}
+
+type tgUpdate struct {
+	UpdateID      int64            `json:"update_id"`
+	Message       *tgMessage       `json:"message"`
+	CallbackQuery *tgCallbackQuery `json:"callback_query"`
+}
+
+type tgInlineButton struct {
+	Text         string `json:"text"`
+	CallbackData string `json:"callback_data,omitempty"`
+	URL          string `json:"url,omitempty"`
+}
+
+type tgInlineKeyboard struct {
+	InlineKeyboard [][]tgInlineButton `json:"inline_keyboard"`
+}
+
+type tgBotCommand struct {
+	Command     string `json:"command"`
+	Description string `json:"description"`
+}
+
+type tgFile struct {
+	FileID   string `json:"file_id"`
+	FileSize int64  `json:"file_size"`
+	FilePath string `json:"file_path"`
+}
+
+func (c *tgClient) callJSON(ctx context.Context, client *http.Client, method string, payload any, out any) error {
+	var bodyReader io.Reader
+	if payload != nil {
+		raw, err := json.Marshal(payload)
+		if err != nil {
+			return err
+		}
+		bodyReader = bytes.NewReader(raw)
+	}
+	endpoint := fmt.Sprintf("%s/bot%s/%s", c.apiBase, c.token, method)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bodyReader)
+	if err != nil {
+		return err
+	}
+	if payload != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+	if err != nil {
+		return err
+	}
+	var apiResp tgAPIResponse
+	if err := json.Unmarshal(data, &apiResp); err != nil {
+		return fmt.Errorf("telegram %s status %d: %s", method, resp.StatusCode, truncateStudioRunes(string(data), 200))
+	}
+	if !apiResp.OK {
+		return fmt.Errorf("telegram %s error %d: %s", method, apiResp.ErrorCode, apiResp.Description)
+	}
+	if out != nil && len(apiResp.Result) > 0 {
+		return json.Unmarshal(apiResp.Result, out)
+	}
+	return nil
+}
+
+func (c *tgClient) callMultipart(ctx context.Context, method string, fields map[string]string, fileField, fileName string, fileReader io.Reader, out any) error {
+	var buf bytes.Buffer
+	w := multipart.NewWriter(&buf)
+	for k, v := range fields {
+		if v != "" {
+			_ = w.WriteField(k, v)
+		}
+	}
+	if fileField != "" && fileReader != nil {
+		part, err := w.CreateFormFile(fileField, fileName)
+		if err != nil {
+			return err
+		}
+		if _, err := io.Copy(part, fileReader); err != nil {
+			return err
+		}
+	}
+	if err := w.Close(); err != nil {
+		return err
+	}
+	endpoint := fmt.Sprintf("%s/bot%s/%s", c.apiBase, c.token, method)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, &buf)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", w.FormDataContentType())
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+	if err != nil {
+		return err
+	}
+	var apiResp tgAPIResponse
+	if err := json.Unmarshal(data, &apiResp); err != nil {
+		return fmt.Errorf("telegram %s status %d: %s", method, resp.StatusCode, truncateStudioRunes(string(data), 200))
+	}
+	if !apiResp.OK {
+		return fmt.Errorf("telegram %s error %d: %s", method, apiResp.ErrorCode, apiResp.Description)
+	}
+	if out != nil && len(apiResp.Result) > 0 {
+		return json.Unmarshal(apiResp.Result, out)
+	}
+	return nil
+}
+
+func (c *tgClient) getMe(ctx context.Context) (*tgUser, error) {
+	var u tgUser
+	if err := c.callJSON(ctx, c.httpClient, "getMe", nil, &u); err != nil {
+		return nil, err
+	}
+	return &u, nil
+}
+
+func (c *tgClient) setMyCommands(ctx context.Context, cmds []tgBotCommand) error {
+	return c.callJSON(ctx, c.httpClient, "setMyCommands", map[string]any{"commands": cmds}, nil)
+}
+
+func (c *tgClient) getUpdates(ctx context.Context, offset int64) ([]tgUpdate, error) {
+	var updates []tgUpdate
+	payload := map[string]any{
+		"offset":          offset,
+		"timeout":         telegramPollTimeoutSecond,
+		"allowed_updates": []string{"message", "callback_query"},
+	}
+	if err := c.callJSON(ctx, c.pollClient, "getUpdates", payload, &updates); err != nil {
+		return nil, err
+	}
+	return updates, nil
+}
+
+func (c *tgClient) downloadFile(ctx context.Context, fileID string) ([]byte, string, error) {
+	var f tgFile
+	if err := c.callJSON(ctx, c.httpClient, "getFile", map[string]any{"file_id": fileID}, &f); err != nil {
+		return nil, "", err
+	}
+	if f.FilePath == "" {
+		return nil, "", fmt.Errorf("telegram file path empty")
+	}
+	if f.FileSize > telegramMaxDownloadBytes {
+		return nil, "", fmt.Errorf("file exceeds 20MB Telegram download limit")
+	}
+	dlURL := fmt.Sprintf("%s/file/bot%s/%s", c.apiBase, c.token, strings.TrimLeft(f.FilePath, "/"))
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, dlURL, nil)
+	if err != nil {
+		return nil, "", err
+	}
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, "", err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode >= 400 {
+		return nil, "", fmt.Errorf("telegram file download returned %d", resp.StatusCode)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, telegramMaxDownloadBytes+1))
+	if err != nil {
+		return nil, "", err
+	}
+	if len(data) > telegramMaxDownloadBytes {
+		return nil, "", fmt.Errorf("file exceeds 20MB Telegram download limit")
+	}
+	return data, filepath.Base(f.FilePath), nil
+}
+
+func (c *tgClient) sendMessage(ctx context.Context, chatID, replyTo int64, text string, kb *tgInlineKeyboard) (*tgMessage, error) {
+	payload := map[string]any{
+		"chat_id":    chatID,
+		"text":       truncateStudioRunes(text, 4000),
+		"parse_mode": "HTML",
+	}
+	if replyTo > 0 {
+		payload["reply_parameters"] = map[string]any{"message_id": replyTo, "allow_sending_without_reply": true}
+	}
+	if kb != nil {
+		payload["reply_markup"] = kb
+	}
+	var msg tgMessage
+	if err := c.callJSON(ctx, c.httpClient, "sendMessage", payload, &msg); err != nil {
+		return nil, err
+	}
+	return &msg, nil
+}
+
+func (c *tgClient) editMessageText(ctx context.Context, chatID, messageID int64, text string, kb *tgInlineKeyboard) error {
+	payload := map[string]any{
+		"chat_id":    chatID,
+		"message_id": messageID,
+		"text":       truncateStudioRunes(text, 4000),
+		"parse_mode": "HTML",
+	}
+	if kb != nil {
+		payload["reply_markup"] = kb
+	}
+	err := c.callJSON(ctx, c.httpClient, "editMessageText", payload, nil)
+	if err != nil && strings.Contains(err.Error(), "message is not modified") {
+		return nil
+	}
+	return err
+}
+
+func (c *tgClient) deleteMessage(ctx context.Context, chatID, messageID int64) {
+	_ = c.callJSON(ctx, c.httpClient, "deleteMessage", map[string]any{"chat_id": chatID, "message_id": messageID}, nil)
+}
+
+func (c *tgClient) answerCallback(ctx context.Context, callbackID, text string, alert bool) {
+	payload := map[string]any{"callback_query_id": callbackID}
+	if text != "" {
+		payload["text"] = truncateStudioRunes(text, 180)
+	}
+	if alert {
+		payload["show_alert"] = true
+	}
+	_ = c.callJSON(ctx, c.httpClient, "answerCallbackQuery", payload, nil)
+}
+
+func (c *tgClient) sendChatAction(ctx context.Context, chatID int64, action string) {
+	_ = c.callJSON(ctx, c.httpClient, "sendChatAction", map[string]any{"chat_id": chatID, "action": action}, nil)
+}
+
+func (c *tgClient) sendFile(ctx context.Context, method, field string, chatID, replyTo int64, filePath, caption string, extra map[string]string, kb *tgInlineKeyboard) (*tgMessage, error) {
+	f, err := os.Open(filePath)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	fields := map[string]string{
+		"chat_id":    strconv.FormatInt(chatID, 10),
+		"parse_mode": "HTML",
+	}
+	if caption != "" {
+		fields["caption"] = truncateStudioRunes(caption, 1000)
+	}
+	if replyTo > 0 {
+		fields["reply_parameters"] = fmt.Sprintf(`{"message_id":%d,"allow_sending_without_reply":true}`, replyTo)
+	}
+	for k, v := range extra {
+		fields[k] = v
+	}
+	if kb != nil {
+		if raw, mErr := json.Marshal(kb); mErr == nil {
+			fields["reply_markup"] = string(raw)
+		}
+	}
+	var msg tgMessage
+	if err := c.callMultipart(ctx, method, fields, field, filepath.Base(filePath), f, &msg); err != nil {
+		return nil, err
+	}
+	return &msg, nil
+}
+
+func (c *tgClient) sendMediaGroup(ctx context.Context, chatID, replyTo int64, mediaType string, filePaths []string, caption string) ([]tgMessage, error) {
+	var buf bytes.Buffer
+	w := multipart.NewWriter(&buf)
+	_ = w.WriteField("chat_id", strconv.FormatInt(chatID, 10))
+	if replyTo > 0 {
+		_ = w.WriteField("reply_parameters", fmt.Sprintf(`{"message_id":%d,"allow_sending_without_reply":true}`, replyTo))
+	}
+	items := make([]map[string]any, 0, len(filePaths))
+	for i, p := range filePaths {
+		attach := fmt.Sprintf("file%d", i)
+		item := map[string]any{
+			"type":  mediaType,
+			"media": "attach://" + attach,
+		}
+		if i == 0 && caption != "" {
+			item["caption"] = truncateStudioRunes(caption, 1000)
+			item["parse_mode"] = "HTML"
+		}
+		items = append(items, item)
+		f, err := os.Open(p)
+		if err != nil {
+			return nil, err
+		}
+		part, pErr := w.CreateFormFile(attach, filepath.Base(p))
+		if pErr != nil {
+			_ = f.Close()
+			return nil, pErr
+		}
+		_, cErr := io.Copy(part, f)
+		_ = f.Close()
+		if cErr != nil {
+			return nil, cErr
+		}
+	}
+	mediaJSON, err := json.Marshal(items)
+	if err != nil {
+		return nil, err
+	}
+	_ = w.WriteField("media", string(mediaJSON))
+	if err := w.Close(); err != nil {
+		return nil, err
+	}
+	endpoint := fmt.Sprintf("%s/bot%s/sendMediaGroup", c.apiBase, c.token)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, &buf)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", w.FormDataContentType())
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+	if err != nil {
+		return nil, err
+	}
+	var apiResp tgAPIResponse
+	if err := json.Unmarshal(data, &apiResp); err != nil {
+		return nil, fmt.Errorf("telegram sendMediaGroup status %d", resp.StatusCode)
+	}
+	if !apiResp.OK {
+		return nil, fmt.Errorf("telegram sendMediaGroup error %d: %s", apiResp.ErrorCode, apiResp.Description)
+	}
+	var msgs []tgMessage
+	if err := json.Unmarshal(apiResp.Result, &msgs); err != nil {
+		return nil, err
+	}
+	return msgs, nil
+}

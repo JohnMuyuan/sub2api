@@ -36,18 +36,21 @@ export interface ImageStudioSession {
   id: number
   user_id: number
   title: string
+  media_type?: 'image' | 'video'
   route_mode: 'group' | 'account'
   group_id?: number
   account_id?: number
   model: string
   aspect_ratio: string
   image_size: string
+  duration?: number
   image_count: number
   multi_turn: boolean
   turn_count: number
   running_count?: number
   last_model?: string
   cover_url?: string
+  cover_mime_type?: string
   created_at: string
   updated_at: string
 }
@@ -56,6 +59,7 @@ export interface ImageStudioTurn {
   id: number
   session_id: number
   user_id: number
+  media_type?: 'image' | 'video'
   prompt: string
   model: string
   upstream_model?: string
@@ -67,6 +71,7 @@ export interface ImageStudioTurn {
   platform?: string
   aspect_ratio: string
   image_size: string
+  duration?: number
   requested_count: number
   status: 'running' | 'succeeded' | 'failed'
   response_text?: string
@@ -87,6 +92,7 @@ export interface ImageStudioGalleryItem {
   turn_id: number
   session_id: number
   session_title: string
+  media_type?: 'image' | 'video'
   prompt: string
   model: string
   upstream_model?: string
@@ -96,6 +102,7 @@ export interface ImageStudioGalleryItem {
   platform?: string
   aspect_ratio: string
   image_size: string
+  duration?: number
   latency_ms: number
   created_at: string
 }
@@ -105,8 +112,10 @@ export interface ImageStudioCatalogGroup {
   name: string
   platform: string
   allow_image_generation: boolean
+  supports_video?: boolean
   account_count: number
   models: string[]
+  video_models?: string[]
 }
 
 export interface ImageStudioCatalogAccount {
@@ -114,8 +123,10 @@ export interface ImageStudioCatalogAccount {
   name: string
   platform: string
   type: string
+  supports_video?: boolean
   group_ids: number[]
   models: string[]
+  video_models?: string[]
 }
 
 export interface ImageStudioCatalog {
@@ -134,6 +145,7 @@ export interface ImageStudioUploadInput {
 
 export interface ImageStudioGenerateRequest {
   session_id?: number
+  media_type?: 'image' | 'video'
   prompt: string
   route_mode: 'group' | 'account'
   group_id?: number | null
@@ -141,6 +153,7 @@ export interface ImageStudioGenerateRequest {
   model: string
   aspect_ratio: string
   image_size: string
+  duration?: number
   input_fidelity?: 'auto' | 'low' | 'high'
   count: number
   multi_turn: boolean
@@ -151,6 +164,54 @@ export interface ImageStudioGenerateRequest {
 export interface ImageStudioGenerateResponse {
   session: ImageStudioSession
   turn: ImageStudioTurn
+}
+
+export interface TelegramMediaBotConfig {
+  enabled: boolean
+  has_bot_token: boolean
+  bot_token_masked: string
+  proxy_url: string
+  public_base_url: string
+  admin_user_ids: number[]
+  allowed_user_ids: number[]
+  allowed_chat_ids: number[]
+  allowed_group_ids: number[]
+  allowed_models: string[]
+  default_group_id?: number | null
+  default_model: string
+  default_video_group_id?: number | null
+  default_video_model: string
+  allow_user_presets: boolean
+  running: boolean
+  bot_username: string
+  bot_first_name: string
+  last_error: string
+}
+
+export interface TelegramMediaBotUpdateRequest {
+  enabled?: boolean
+  bot_token?: string
+  clear_bot_token?: boolean
+  proxy_url?: string
+  public_base_url?: string
+  admin_user_ids?: number[]
+  allowed_user_ids?: number[]
+  allowed_chat_ids?: number[]
+  allowed_group_ids?: number[]
+  allowed_models?: string[]
+  default_group_id?: number
+  default_model?: string
+  default_video_group_id?: number
+  default_video_model?: string
+  allow_user_presets?: boolean
+}
+
+export interface TelegramMediaBotTestResult {
+  ok: boolean
+  username?: string
+  first_name?: string
+  bot_id?: number
+  error?: string
 }
 
 export const imageStudioAPI = {
@@ -231,6 +292,21 @@ export const imageStudioAPI = {
     const { data } = await apiClient.post<ImageStudioGenerateResponse>('/admin/image-studio/generate', payload, {
       timeout: 60000
     })
+    return data
+  },
+
+  async getTelegramConfig(): Promise<TelegramMediaBotConfig> {
+    const { data } = await apiClient.get<TelegramMediaBotConfig>('/admin/image-studio/telegram')
+    return data
+  },
+
+  async updateTelegramConfig(payload: TelegramMediaBotUpdateRequest): Promise<TelegramMediaBotConfig> {
+    const { data } = await apiClient.put<TelegramMediaBotConfig>('/admin/image-studio/telegram', payload)
+    return data
+  },
+
+  async testTelegramConnection(payload: { bot_token?: string; proxy_url?: string } = {}): Promise<TelegramMediaBotTestResult> {
+    const { data } = await apiClient.post<TelegramMediaBotTestResult>('/admin/image-studio/telegram/test', payload)
     return data
   }
 }

@@ -465,6 +465,20 @@ func ProvideAccountExpiryService(accountRepo AccountRepository, cfg *config.Conf
 	return svc
 }
 
+// ProvideTelegramMediaBotService creates and starts the optional Telegram Bot for Media Studio.
+func ProvideTelegramMediaBotService(
+	db *sql.DB,
+	settingRepo SettingRepository,
+	encryptor SecretEncryptor,
+	userRepo UserRepository,
+	studioSvc *AdminImageStudioService,
+	cfg *config.Config,
+) (*TelegramMediaBotService, func()) {
+	svc := NewTelegramMediaBotService(db, settingRepo, encryptor, userRepo, studioSvc, cfg)
+	startBackgroundService(cfg, svc)
+	return svc, svc.Stop
+}
+
 // ProvideOpenAICodexVersionSyncService creates and starts OpenAICodexVersionSyncService.
 // 出站 Codex 身份的版本号靠它跟随官方发布，无需为了跟版本而发新版本；面板可关闭。
 func ProvideOpenAICodexVersionSyncService(
@@ -1177,6 +1191,7 @@ var ProviderSet = wire.NewSet(
 	NewPelicanShowcaseService,
 	NewPelicanGroupTestService,
 	NewAdminImageStudioService,
+	ProvideTelegramMediaBotService,
 	NewUsageTraceService,
 	NewControlledExperimentGateway,
 	NewControlledExperimentService,

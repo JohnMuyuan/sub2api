@@ -406,7 +406,8 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 	auditLogRepository := repository.NewAuditLogRepository(db)
 	auditLogService := service.ProvideAuditLogService(auditLogRepository, settingService, configConfig)
 	auditLogHandler := admin.NewAuditLogHandler(auditLogService, totpService)
-	imageStudioHandler := admin.NewImageStudioHandler(adminImageStudioService)
+	telegramMediaBotService, cleanupTelegramMediaBot := service.ProvideTelegramMediaBotService(db, settingRepository, secretEncryptor, userRepository, adminImageStudioService, configConfig)
+	imageStudioHandler := admin.NewImageStudioHandler(adminImageStudioService, telegramMediaBotService)
 	upstreamBillingProbeService := service.ProvideUpstreamBillingProbeService(accountRepository, accountTestService, settingService, leaderLockCache, db, configConfig, newAPIAuthorizationRepository, secretEncryptor, cnProviderBalanceService)
 	openCodeGoUsageService := service.ProvideOpenCodeGoUsageService(accountRepository, httpUpstream, settingService, leaderLockCache, db, configConfig)
 	idempotencyCoordinator := service.ProvideIdempotencyCoordinator(idempotencyRepository, configConfig)
@@ -492,7 +493,10 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 		PromptAudit:   promptService,
 		PluginManager: pluginManager,
 		Lifecycle:     lifecycle,
-		Cleanup:       v,
+		Cleanup: func() {
+			cleanupTelegramMediaBot()
+			v()
+		},
 	}
 	return application, nil
 }

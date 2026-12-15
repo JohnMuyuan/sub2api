@@ -95,9 +95,23 @@
             "
             @click="selectSession(sess.id)"
           >
-            <div class="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-gray-200 bg-gray-100 dark:border-dark-700 dark:bg-dark-800">
-              <img v-if="sess.cover_url" :src="thumbUrlFor(sess.cover_url, 'sm')" alt="" class="h-full w-full object-cover" loading="lazy" decoding="async" />
+            <div class="relative flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-gray-200 bg-gray-100 dark:border-dark-700 dark:bg-dark-800">
+              <video
+                v-if="sess.cover_url && isVideoCover(sess)"
+                :src="sess.cover_url"
+                muted
+                playsinline
+                preload="metadata"
+                class="h-full w-full object-cover"
+              />
+              <img v-else-if="sess.cover_url" :src="thumbUrlFor(sess.cover_url, 'sm')" alt="" class="h-full w-full object-cover" loading="lazy" decoding="async" />
               <Icon v-else name="sparkles" size="sm" class="text-gray-400 dark:text-dark-400" />
+              <span
+                v-if="sess.media_type === 'video' || isVideoCover(sess)"
+                class="absolute bottom-0.5 right-0.5 rounded bg-black/70 px-1 text-[8px] font-semibold uppercase text-white"
+              >
+                VID
+              </span>
             </div>
             <div class="min-w-0 flex-1">
               <div class="flex items-center justify-between gap-1.5">
@@ -173,6 +187,16 @@
 
           <div class="flex shrink-0 items-center gap-1.5 sm:gap-2">
             <button
+              type="button"
+              data-testid="studio-telegram-btn"
+              class="btn btn-secondary btn-sm px-2 py-1 text-xs"
+              @click="showTelegramModal = true"
+            >
+              <Icon name="chat" size="xs" />
+              <span class="hidden sm:inline">{{ t('admin.imageStudio.telegram.button') }}</span>
+              <span class="sm:hidden">TG</span>
+            </button>
+            <button
               v-if="activeView === 'chat' && pendingRefs.length > 0"
               type="button"
               class="btn btn-secondary btn-sm hidden sm:inline-flex"
@@ -215,7 +239,7 @@
         >
           <span class="truncate font-medium text-gray-800 dark:text-gray-200">{{ effectiveModel || t('admin.imageStudio.routing.model') }}</span>
           <span class="shrink-0 font-mono text-gray-500 dark:text-dark-400">
-            {{ formatSpec(aspectRatio, imageSize) }} · {{ imageCount }}x
+            {{ isVideoMode ? `${t('admin.imageStudio.mediaMode.videoBadge')} · ${formatSpec(aspectRatio, imageSize, videoDuration)}` : `${formatSpec(aspectRatio, imageSize)} · ${imageCount}x` }}
           </span>
         </button>
 
@@ -249,6 +273,18 @@
                     <Icon name="exclamationCircle" size="md" />
                     <span>{{ t('admin.imageStudio.imageLoadFailed') }}</span>
                   </div>
+                  <template v-else-if="isVideoAsset(item.asset)">
+                    <video
+                      :src="item.asset.url"
+                      muted
+                      playsinline
+                      preload="metadata"
+                      class="h-full w-full bg-black object-cover"
+                    />
+                    <span class="absolute left-2 top-2 rounded-full bg-black/70 px-2 py-0.5 text-[10px] font-semibold text-white">
+                      {{ t('admin.imageStudio.mediaMode.videoBadge') }}{{ item.duration ? ` · ${item.duration}s` : '' }}
+                    </span>
+                  </template>
                   <img
                     v-else
                     :src="thumbUrlFor(item.asset.url, 'md')"
@@ -263,7 +299,7 @@
                   <p class="line-clamp-2 text-xs text-gray-700 dark:text-gray-200">{{ item.prompt }}</p>
                   <div class="flex flex-wrap gap-1.5">
                     <span class="badge badge-primary">{{ item.model }}</span>
-                    <span class="badge badge-gray">{{ formatSpec(item.aspect_ratio, item.image_size) }}</span>
+                    <span class="badge badge-gray">{{ formatSpec(item.aspect_ratio, item.image_size, item.duration) }}</span>
                   </div>
                   <div class="mt-auto flex items-center justify-between gap-2 pt-1 text-[11px] text-gray-500 dark:text-dark-400">
                     <span class="truncate">{{ item.account_name || item.group_name }}</span>
@@ -327,7 +363,10 @@
                     <div class="flex flex-wrap items-center gap-2">
                       <span>{{ t('admin.imageStudio.turnIndex', { index: idx + 1 }) }}</span>
                       <span>·</span>
-                      <span>{{ formatSpec(turn.aspect_ratio, turn.image_size) }}</span>
+                      <span v-if="turn.media_type === 'video'" class="badge badge-primary px-1.5 py-0 text-[10px]">
+                        {{ t('admin.imageStudio.mediaMode.videoBadge') }}
+                      </span>
+                      <span>{{ formatSpec(turn.aspect_ratio, turn.image_size, turn.duration) }}</span>
                     </div>
                     <div class="flex items-center gap-1">
                       <button
@@ -412,7 +451,9 @@
                   <div class="flex items-start gap-2.5">
                     <span class="spinner mt-0.5 h-4 w-4 shrink-0"></span>
                     <div class="space-y-0.5">
-                      <div class="font-medium">{{ t('admin.imageStudio.generatingStatus', { model: turn.model }) }}</div>
+                      <div class="font-medium">
+                        {{ turn.media_type === 'video' ? t('admin.imageStudio.mediaMode.generatingVideoStatus', { model: turn.model }) : t('admin.imageStudio.generatingStatus', { model: turn.model }) }}
+                      </div>
                       <div class="text-[11px] text-primary-600/80 dark:text-primary-300/75">
                         {{ t('admin.imageStudio.backgroundHint') }}
                       </div>
@@ -442,6 +483,41 @@
                       :key="asset.asset_id"
                       class="group relative min-h-[160px] overflow-hidden rounded-xl border border-gray-200 bg-gray-100 dark:border-dark-700 dark:bg-dark-900"
                     >
+                      <template v-if="isVideoAsset(asset)">
+                        <video
+                          :src="asset.url"
+                          controls
+                          playsinline
+                          preload="metadata"
+                          class="block max-h-[480px] w-full bg-black"
+                        />
+                        <div class="flex flex-wrap items-center justify-between gap-2 border-t border-gray-200 bg-white px-2.5 py-1.5 dark:border-dark-700 dark:bg-dark-800">
+                          <span class="text-xs text-gray-500 dark:text-dark-400">
+                            {{ t('admin.imageStudio.mediaMode.videoBadge') }} · {{ formatSpec(turn.aspect_ratio, turn.image_size, turn.duration) }}
+                          </span>
+                          <div class="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              class="btn btn-secondary btn-sm px-2 py-1 text-xs"
+                              @click="openLightboxFromTurn(turn, asset)"
+                            >
+                              <Icon name="eye" size="xs" />
+                              <span>{{ t('admin.imageStudio.viewLarge') }}</span>
+                            </button>
+                            <a
+                              :href="downloadUrlFor(asset.url)"
+                              :download="isInternalAssetUrl(asset.url) ? '' : undefined"
+                              :target="isInternalAssetUrl(asset.url) ? undefined : '_blank'"
+                              :rel="isInternalAssetUrl(asset.url) ? undefined : 'noopener noreferrer'"
+                              class="btn btn-primary btn-sm px-2 py-1 text-xs"
+                            >
+                              <Icon name="download" size="xs" />
+                              <span>{{ t('admin.imageStudio.mediaMode.downloadVideo') }}</span>
+                            </a>
+                          </div>
+                        </div>
+                      </template>
+                      <template v-else>
                       <button
                         type="button"
                         class="block w-full text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary-500"
@@ -483,6 +559,13 @@
                             <Icon name="plus" size="xs" />
                             <span>{{ t('admin.imageStudio.presets.saveAsPreset') }}</span>
                           </button>
+                          <button
+                            type="button"
+                            class="inline-flex items-center gap-1 rounded-md bg-white/15 px-2 py-1 text-xs font-medium text-white transition-colors hover:bg-white/25"
+                            @click="sendAssetToVideo(asset)"
+                          >
+                            <span>{{ t('admin.imageStudio.mediaMode.toVideoRef') }}</span>
+                          </button>
                         </div>
                         <div class="flex items-center gap-1">
                           <button
@@ -505,6 +588,7 @@
                           </a>
                         </div>
                       </div>
+                      </template>
                     </div>
                   </div>
                 </template>
@@ -571,7 +655,7 @@
                 v-model="promptText"
                 rows="2"
                 class="studio-prompt-textarea w-full resize-none border-0 bg-transparent px-1 py-1 text-base text-gray-900 placeholder:text-gray-400 focus:outline-none dark:text-gray-100 dark:placeholder:text-dark-400 sm:text-sm"
-                :placeholder="t('admin.imageStudio.promptPlaceholder')"
+                :placeholder="isVideoMode ? t('admin.imageStudio.mediaMode.videoPromptPlaceholder') : t('admin.imageStudio.promptPlaceholder')"
                 @compositionend="handleCompositionEnd"
                 @keydown="handlePromptKeydown"
                 @paste="handlePaste"
@@ -607,6 +691,7 @@
                     </span>
                   </button>
                   <button
+                    v-if="!isVideoMode"
                     type="button"
                     class="btn btn-sm"
                     :class="multiTurn ? 'bg-primary-50 text-primary-700 border border-primary-200 dark:bg-primary-900/20 dark:text-primary-300 dark:border-primary-800/60' : 'btn-secondary'"
@@ -626,7 +711,7 @@
                     class="btn btn-primary btn-sm px-4 py-2"
                     :disabled="submitting"
                   >
-                    <span>{{ submitting ? t('admin.imageStudio.submittingBtn') : t('admin.imageStudio.generateBtn') }}</span>
+                    <span>{{ submitting ? t('admin.imageStudio.submittingBtn') : isVideoMode ? t('admin.imageStudio.mediaMode.generateVideoBtn') : t('admin.imageStudio.generateBtn') }}</span>
                   </button>
                 </div>
               </div>
@@ -665,6 +750,32 @@
 
         <div>
           <div class="mb-1.5 text-xs font-semibold text-gray-700 dark:text-gray-300">
+            {{ t('admin.imageStudio.mediaMode.label') }}
+          </div>
+          <div class="tabs grid grid-cols-2">
+            <button
+              type="button"
+              data-testid="studio-mode-image"
+              class="tab py-1.5 text-xs"
+              :class="{ 'tab-active': mediaType === 'image' }"
+              @click="setMediaType('image')"
+            >
+              {{ t('admin.imageStudio.mediaMode.image') }}
+            </button>
+            <button
+              type="button"
+              data-testid="studio-mode-video"
+              class="tab py-1.5 text-xs"
+              :class="{ 'tab-active': mediaType === 'video' }"
+              @click="setMediaType('video')"
+            >
+              {{ t('admin.imageStudio.mediaMode.video') }}
+            </button>
+          </div>
+        </div>
+
+        <div>
+          <div class="mb-1.5 text-xs font-semibold text-gray-700 dark:text-gray-300">
             {{ t('admin.imageStudio.routing.title') }}
           </div>
           <div class="tabs grid grid-cols-2">
@@ -692,12 +803,12 @@
             {{ t('admin.imageStudio.routing.selectGroup') }}
           </label>
           <select id="studioGroupSelect" v-model="selectedGroupId" class="input py-2 text-base sm:text-xs" @change="syncModelForTarget">
-            <option v-for="g in catalog.groups" :key="g.id" :value="g.id">
+            <option v-for="g in filteredGroups" :key="g.id" :value="g.id">
               {{ g.name }} ({{ g.platform }} · {{ t('admin.imageStudio.routing.accountCount', { count: g.account_count }) }})
             </option>
           </select>
-          <p v-if="catalog.groups.length === 0" class="mt-1 text-xs text-amber-600 dark:text-amber-400">
-            {{ t('admin.imageStudio.noTargetHint') }}
+          <p v-if="filteredGroups.length === 0" class="mt-1 text-xs text-amber-600 dark:text-amber-400">
+            {{ isVideoMode ? t('admin.imageStudio.mediaMode.noVideoTargetHint') : t('admin.imageStudio.noTargetHint') }}
           </p>
         </div>
 
@@ -706,12 +817,12 @@
             {{ t('admin.imageStudio.routing.selectAccount') }}
           </label>
           <select id="studioAccountSelect" v-model="selectedAccountId" class="input py-2 text-base sm:text-xs" @change="syncModelForTarget">
-            <option v-for="a in catalog.accounts" :key="a.id" :value="a.id">
+            <option v-for="a in filteredAccounts" :key="a.id" :value="a.id">
               {{ a.name }} ({{ a.platform }} / {{ a.type }})
             </option>
           </select>
-          <p v-if="catalog.accounts.length === 0" class="mt-1 text-xs text-amber-600 dark:text-amber-400">
-            {{ t('admin.imageStudio.noTargetHint') }}
+          <p v-if="filteredAccounts.length === 0" class="mt-1 text-xs text-amber-600 dark:text-amber-400">
+            {{ isVideoMode ? t('admin.imageStudio.mediaMode.noVideoTargetHint') : t('admin.imageStudio.noTargetHint') }}
           </p>
         </div>
 
@@ -722,9 +833,12 @@
             </label>
             <span v-if="currentPlatformLabel" class="badge badge-gray">{{ currentPlatformLabel }}</span>
           </div>
-          <select id="studioModelSelect" v-model="selectedModel" class="input py-2 text-base sm:text-xs">
+          <select v-if="availableModels.length > 0" id="studioModelSelect" v-model="selectedModel" class="input py-2 text-base sm:text-xs">
             <option v-for="m in availableModels" :key="m" :value="m">{{ m }}</option>
           </select>
+          <p v-else-if="isVideoMode" class="text-[11px] text-amber-600 dark:text-amber-400">
+            {{ t('admin.imageStudio.mediaMode.noVideoModelHint') }}
+          </p>
           <input
             v-model="customModel"
             type="text"
@@ -810,7 +924,29 @@
           </p>
         </div>
 
-        <div>
+        <div v-if="isVideoMode">
+          <div class="mb-1.5 text-xs font-semibold text-gray-700 dark:text-gray-300">
+            {{ t('admin.imageStudio.mediaMode.duration') }}
+          </div>
+          <div class="grid grid-cols-3 gap-1.5">
+            <button
+              v-for="sec in videoDurationChoices"
+              :key="sec"
+              type="button"
+              class="rounded-xl border py-2 text-xs font-medium transition-colors"
+              :class="
+                videoDuration === sec
+                  ? 'border-primary-500 bg-primary-50 text-primary-700 dark:bg-primary-900/20 dark:text-primary-300'
+                  : 'border-gray-200 bg-gray-50 text-gray-600 hover:bg-gray-100 dark:border-dark-700 dark:bg-dark-800 dark:text-gray-300 dark:hover:bg-dark-700'
+              "
+              @click="videoDuration = sec"
+            >
+              {{ t('admin.imageStudio.mediaMode.durationOption', { n: sec }) }}
+            </button>
+          </div>
+        </div>
+
+        <div v-else>
           <div class="mb-1.5 text-xs font-semibold text-gray-700 dark:text-gray-300">
             {{ t('admin.imageStudio.routing.count') }}
           </div>
@@ -929,7 +1065,15 @@
           >
             <Icon name="chevronLeft" size="sm" />
           </button>
-          <img :src="lightboxData.asset.url" :alt="lightboxData.prompt" class="max-h-[48dvh] max-w-full rounded-lg object-contain md:max-h-[78dvh]" />
+          <video
+            v-if="isVideoAsset(lightboxData.asset)"
+            :src="lightboxData.asset.url"
+            controls
+            autoplay
+            playsinline
+            class="max-h-[48dvh] max-w-full rounded-lg bg-black md:max-h-[78dvh]"
+          />
+          <img v-else :src="lightboxData.asset.url" :alt="lightboxData.prompt" class="max-h-[48dvh] max-w-full rounded-lg object-contain md:max-h-[78dvh]" />
           <button
             v-if="lightboxList.length > 1"
             type="button"
@@ -1012,11 +1156,12 @@
           </div>
 
           <div class="mt-auto flex flex-col gap-2 pt-2">
-            <button type="button" class="btn btn-primary btn-sm w-full" @click="editFromLightbox">
+            <button v-if="!isVideoAsset(lightboxData.asset)" type="button" class="btn btn-primary btn-sm w-full" @click="editFromLightbox">
               <Icon name="edit" size="xs" />
               <span>{{ t('admin.imageStudio.lightbox.editFromThis') }}</span>
             </button>
             <button
+              v-if="!isVideoAsset(lightboxData.asset)"
               type="button"
               class="btn btn-secondary btn-sm w-full"
               @click="saveAssetAsPreset(lightboxData.asset, lightboxData.prompt)"
@@ -1192,6 +1337,8 @@
       </div>
     </dialog>
 
+    <TelegramBotModal :show="showTelegramModal" :catalog="catalog" @close="showTelegramModal = false" />
+
     <ConfirmDialog
       :show="confirmDialog.show"
       :title="confirmDialog.title"
@@ -1210,6 +1357,7 @@ import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from
 import { useI18n } from 'vue-i18n'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
+import TelegramBotModal from '@/components/admin/TelegramBotModal.vue'
 import Icon from '@/components/icons/Icon.vue'
 import { useClipboard } from '@/composables/useClipboard'
 import { useAppStore } from '@/stores/app'
@@ -1261,6 +1409,7 @@ const catalog = ref<ImageStudioCatalog>({
 })
 
 const activeView = ref<'chat' | 'gallery'>('chat')
+const showTelegramModal = ref(false)
 const sessions = ref<ImageStudioSession[]>([])
 const activeSession = ref<ImageStudioSession | null>(null)
 const activeTurns = ref<ImageStudioTurn[]>([])
@@ -1337,6 +1486,10 @@ function readStoredInputFidelity(): StudioInputFidelity {
   return 'high'
 }
 
+const mediaType = ref<'image' | 'video'>('image')
+const isVideoMode = computed(() => mediaType.value === 'video')
+const videoDuration = ref(5)
+const videoDurationChoices = [4, 5, 6, 8, 10, 15]
 const routeMode = ref<'group' | 'account'>('group')
 const selectedGroupId = ref<number | null>(null)
 const selectedAccountId = ref<number | null>(null)
@@ -1468,9 +1621,21 @@ function formatQualityLabel(size: string): string {
   }
 }
 
-function formatSpec(ratio: string, size: string): string {
+function isVideoAsset(asset?: { mime_type?: string; local_key?: string } | null): boolean {
+  if (!asset) return false
+  if (asset.mime_type && asset.mime_type.toLowerCase().startsWith('video/')) return true
+  const key = (asset.local_key || '').toLowerCase()
+  return key.endsWith('.mp4') || key.endsWith('.webm') || key.endsWith('.mov')
+}
+
+function isVideoCover(sess: ImageStudioSession): boolean {
+  return Boolean(sess.cover_mime_type && sess.cover_mime_type.toLowerCase().startsWith('video/'))
+}
+
+function formatSpec(ratio: string, size: string, duration?: number): string {
   const ratioText = ratio === 'auto' ? t('admin.imageStudio.qualityOptions.auto') : ratio
-  return `${ratioText} · ${formatQualityLabel(size)}`
+  const base = `${ratioText} · ${formatQualityLabel(size)}`
+  return duration && duration > 0 ? `${base} · ${duration}s` : base
 }
 
 function isBrokenImage(url?: string): boolean {
@@ -1484,8 +1649,15 @@ function markImageBroken(url?: string) {
   brokenImageUrls.value = next
 }
 
-const currentGroup = computed(() => catalog.value.groups.find((g) => g.id === selectedGroupId.value) ?? null)
-const currentAccount = computed(() => catalog.value.accounts.find((a) => a.id === selectedAccountId.value) ?? null)
+const filteredGroups = computed(() =>
+  isVideoMode.value ? catalog.value.groups.filter((g) => g.supports_video || (g.video_models?.length ?? 0) > 0) : catalog.value.groups
+)
+const filteredAccounts = computed(() =>
+  isVideoMode.value ? catalog.value.accounts.filter((a) => a.supports_video || (a.video_models?.length ?? 0) > 0) : catalog.value.accounts
+)
+
+const currentGroup = computed(() => filteredGroups.value.find((g) => g.id === selectedGroupId.value) ?? catalog.value.groups.find((g) => g.id === selectedGroupId.value) ?? null)
+const currentAccount = computed(() => filteredAccounts.value.find((a) => a.id === selectedAccountId.value) ?? catalog.value.accounts.find((a) => a.id === selectedAccountId.value) ?? null)
 
 const currentPlatformLabel = computed(() => {
   if (routeMode.value === 'group') {
@@ -1495,15 +1667,26 @@ const currentPlatformLabel = computed(() => {
 })
 
 const availableModels = computed<string[]>(() => {
+  if (isVideoMode.value) {
+    const list = routeMode.value === 'group' ? currentGroup.value?.video_models : currentAccount.value?.video_models
+    return list?.length ? list : []
+  }
   const list = routeMode.value === 'group' ? currentGroup.value?.models : currentAccount.value?.models
   return list?.length ? list : ['gemini-3-pro-image', 'gpt-image-1.5', 'grok-imagine-image-quality']
 })
 
 const effectiveModel = computed(() => customModel.value.trim() || selectedModel.value.trim())
 
-const isOpenAIModelSelected = computed(() => effectiveModel.value.toLowerCase().startsWith('gpt-image'))
+const isOpenAIModelSelected = computed(() => !isVideoMode.value && effectiveModel.value.toLowerCase().startsWith('gpt-image'))
 
 const qualityChoices = computed(() => {
+  if (isVideoMode.value) {
+    return [
+      { value: '480p', label: '480p' },
+      { value: '720p', label: '720p' },
+      { value: '1080p', label: '1080p' }
+    ]
+  }
   if (isOpenAIModelSelected.value) {
     return [
       { value: 'auto', label: t('admin.imageStudio.qualityOptions.auto') },
@@ -1537,10 +1720,43 @@ function syncModelForTarget() {
   const models = availableModels.value
   if (models.length > 0 && !models.includes(selectedModel.value)) {
     selectedModel.value = models[0]
+  } else if (models.length === 0) {
+    selectedModel.value = ''
   }
   if (!qualityChoices.value.some((q) => q.value === imageSize.value)) {
-    imageSize.value = qualityChoices.value[0].value
+    imageSize.value = isVideoMode.value ? '720p' : qualityChoices.value[0].value
   }
+}
+
+function setMediaType(next: 'image' | 'video') {
+  if (mediaType.value === next) return
+  mediaType.value = next
+  customModel.value = ''
+  if (next === 'video') {
+    if (aspectRatio.value === '1:1' || aspectRatio.value === 'auto') {
+      aspectRatio.value = '16:9'
+    }
+    imageSize.value = '720p'
+    if (routeMode.value === 'group') {
+      if (!filteredGroups.value.some((g) => g.id === selectedGroupId.value)) {
+        selectedGroupId.value = filteredGroups.value[0]?.id ?? null
+      }
+    } else if (!filteredAccounts.value.some((a) => a.id === selectedAccountId.value)) {
+      selectedAccountId.value = filteredAccounts.value[0]?.id ?? null
+    }
+  } else {
+    if (routeMode.value === 'group' && selectedGroupId.value == null && catalog.value.groups.length > 0) {
+      selectedGroupId.value = catalog.value.groups[0].id
+    } else if (routeMode.value === 'account' && selectedAccountId.value == null && catalog.value.accounts.length > 0) {
+      selectedAccountId.value = catalog.value.accounts[0].id
+    }
+  }
+  syncModelForTarget()
+}
+
+function sendAssetToVideo(asset: ImageStudioAsset) {
+  addAssetToPendingRefs(asset)
+  setMediaType('video')
 }
 
 watch(qualityChoices, (choices) => {
@@ -1602,11 +1818,11 @@ function preserveTurnAssetUrls(prevTurn: ImageStudioTurn | undefined, nextTurn: 
 
 function setRouteMode(mode: 'group' | 'account') {
   routeMode.value = mode
-  if (mode === 'group' && selectedGroupId.value == null && catalog.value.groups.length > 0) {
-    selectedGroupId.value = catalog.value.groups[0].id
+  if (mode === 'group' && !filteredGroups.value.some((g) => g.id === selectedGroupId.value)) {
+    selectedGroupId.value = filteredGroups.value[0]?.id ?? null
   }
-  if (mode === 'account' && selectedAccountId.value == null && catalog.value.accounts.length > 0) {
-    selectedAccountId.value = catalog.value.accounts[0].id
+  if (mode === 'account' && !filteredAccounts.value.some((a) => a.id === selectedAccountId.value)) {
+    selectedAccountId.value = filteredAccounts.value[0]?.id ?? null
   }
   syncModelForTarget()
 }
@@ -1679,6 +1895,8 @@ async function selectSession(id: number) {
 }
 
 function applySessionSettings(sess: ImageStudioSession) {
+  mediaType.value = sess.media_type === 'video' ? 'video' : 'image'
+  if (sess.duration && sess.duration > 0) videoDuration.value = sess.duration
   if (sess.route_mode === 'account' && sess.account_id && catalog.value.accounts.some((a) => a.id === sess.account_id)) {
     routeMode.value = 'account'
     selectedAccountId.value = sess.account_id
@@ -1842,6 +2060,7 @@ async function handleGenerate() {
   try {
     const res = await imageStudioAPI.generate({
       session_id: activeSession.value?.id,
+      ...(isVideoMode.value ? { media_type: 'video' as const, duration: videoDuration.value } : {}),
       prompt,
       route_mode: routeMode.value,
       group_id: routeMode.value === 'group' ? selectedGroupId.value : null,
@@ -2144,6 +2363,12 @@ async function handleDeleteTurn(turnId: number) {
 }
 
 function reuseTurn(turn: ImageStudioTurn) {
+  if (turn.media_type === 'video') {
+    setMediaType('video')
+    if (turn.duration && turn.duration > 0) videoDuration.value = turn.duration
+  } else if (turn.media_type === 'image') {
+    setMediaType('image')
+  }
   promptText.value = turn.prompt
   if (turn.reference_assets?.length) {
     pendingRefs.value = turn.reference_assets.slice(0, MAX_PENDING_REFS).map((a) => ({
@@ -2557,7 +2782,7 @@ function buildLightboxStateFromTurn(turn: ImageStudioTurn, asset: ImageStudioAss
     routeLabel: turn.group_name
       ? `${turn.group_name}${turn.account_name ? ` / ${turn.account_name}` : ''}`
       : turn.account_name || '',
-    spec: formatSpec(turn.aspect_ratio, turn.image_size),
+    spec: formatSpec(turn.aspect_ratio, turn.image_size, turn.duration),
     latencyMs: turn.latency_ms
   }
 }
@@ -2571,7 +2796,7 @@ function buildLightboxStateFromGallery(item: ImageStudioGalleryItem): LightboxSt
     routeLabel: item.group_name
       ? `${item.group_name}${item.account_name ? ` / ${item.account_name}` : ''}`
       : item.account_name || '',
-    spec: formatSpec(item.aspect_ratio, item.image_size),
+    spec: formatSpec(item.aspect_ratio, item.image_size, item.duration),
     latencyMs: item.latency_ms
   }
 }

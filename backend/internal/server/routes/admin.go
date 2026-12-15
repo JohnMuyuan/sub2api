@@ -1107,6 +1107,9 @@ func registerImageStudioRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 		studio.PATCH("/presets/:id", h.Admin.ImageStudio.UpdatePreset)
 		studio.DELETE("/presets/:id", h.Admin.ImageStudio.DeletePreset)
 		studio.POST("/generate", h.Admin.ImageStudio.Generate)
+		studio.GET("/telegram", h.Admin.ImageStudio.GetTelegramConfig)
+		studio.PUT("/telegram", h.Admin.ImageStudio.UpdateTelegramConfig)
+		studio.POST("/telegram/test", h.Admin.ImageStudio.TestTelegramConnection)
 	}
 }
 

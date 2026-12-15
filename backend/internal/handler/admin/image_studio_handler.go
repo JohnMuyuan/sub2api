@@ -21,11 +21,12 @@ const (
 )
 
 type ImageStudioHandler struct {
-	svc *service.AdminImageStudioService
+	svc   *service.AdminImageStudioService
+	tgBot *service.TelegramMediaBotService
 }
 
-func NewImageStudioHandler(svc *service.AdminImageStudioService) *ImageStudioHandler {
-	return &ImageStudioHandler{svc: svc}
+func NewImageStudioHandler(svc *service.AdminImageStudioService, tgBot *service.TelegramMediaBotService) *ImageStudioHandler {
+	return &ImageStudioHandler{svc: svc, tgBot: tgBot}
 }
 
 func (h *ImageStudioHandler) GetCatalog(c *gin.Context) {
@@ -49,12 +50,14 @@ func (h *ImageStudioHandler) ListSessions(c *gin.Context) {
 
 type createImageStudioSessionRequest struct {
 	Title       string `json:"title"`
+	MediaType   string `json:"media_type"`
 	RouteMode   string `json:"route_mode"`
 	GroupID     *int64 `json:"group_id"`
 	AccountID   *int64 `json:"account_id"`
 	Model       string `json:"model"`
 	AspectRatio string `json:"aspect_ratio"`
 	ImageSize   string `json:"image_size"`
+	Duration    int    `json:"duration"`
 	ImageCount  int    `json:"image_count"`
 	MultiTurn   *bool  `json:"multi_turn"`
 }
@@ -76,12 +79,14 @@ func (h *ImageStudioHandler) CreateSession(c *gin.Context) {
 	}
 	sess, err := h.svc.CreateSession(c.Request.Context(), userID, &service.ImageStudioSession{
 		Title:       req.Title,
+		MediaType:   req.MediaType,
 		RouteMode:   req.RouteMode,
 		GroupID:     req.GroupID,
 		AccountID:   req.AccountID,
 		Model:       req.Model,
 		AspectRatio: req.AspectRatio,
 		ImageSize:   req.ImageSize,
+		Duration:    req.Duration,
 		ImageCount:  req.ImageCount,
 		MultiTurn:   multiTurn,
 	})
@@ -300,6 +305,61 @@ func (h *ImageStudioHandler) ServeAsset(c *gin.Context) {
 		c.Header("Content-Disposition", fmt.Sprintf("attachment; filename=%q", filepath.Base(fullPath)))
 	}
 	c.File(fullPath)
+}
+
+func (h *ImageStudioHandler) GetTelegramConfig(c *gin.Context) {
+	if h.tgBot == nil {
+		response.ErrorFrom(c, errors.New("telegram bot service is not configured"))
+		return
+	}
+	view, err := h.tgBot.GetConfigView(c.Request.Context())
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, view)
+}
+
+func (h *ImageStudioHandler) UpdateTelegramConfig(c *gin.Context) {
+	if h.tgBot == nil {
+		response.ErrorFrom(c, errors.New("telegram bot service is not configured"))
+		return
+	}
+	var in service.TelegramMediaBotUpdateInput
+	if err := c.ShouldBindJSON(&in); err != nil {
+		response.BadRequest(c, "invalid request body")
+		return
+	}
+	userID, _ := imageStudioActorID(c)
+	view, err := h.tgBot.UpdateConfig(c.Request.Context(), userID, in)
+	if err != nil {
+		response.BadRequest(c, err.Error())
+		return
+	}
+	response.Success(c, view)
+}
+
+type testTelegramBotRequest struct {
+	BotToken string `json:"bot_token"`
+	ProxyURL string `json:"proxy_url"`
+}
+
+func (h *ImageStudioHandler) TestTelegramConnection(c *gin.Context) {
+	if h.tgBot == nil {
+		response.ErrorFrom(c, errors.New("telegram bot service is not configured"))
+		return
+	}
+	var req testTelegramBotRequest
+	if err := c.ShouldBindJSON(&req); err != nil && !errors.Is(err, io.EOF) {
+		response.BadRequest(c, "invalid request body")
+		return
+	}
+	res, err := h.tgBot.TestConnection(c.Request.Context(), req.BotToken, req.ProxyURL)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, res)
 }
 
 func imageStudioActorID(c *gin.Context) (int64, bool) {
