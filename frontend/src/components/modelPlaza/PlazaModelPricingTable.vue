@@ -1,5 +1,11 @@
 <template>
-  <div class="plaza-pricing-table overflow-x-auto" :style="accentStyle">
+  <div
+    class="plaza-pricing-table overflow-x-auto"
+    tabindex="0"
+    role="region"
+    :aria-label="t('modelPlaza.table.regionLabel')"
+    :style="accentStyle"
+  >
     <table class="w-full min-w-[1000px] table-auto border-collapse text-sm tabular-nums">
       <colgroup>
         <col class="w-[25%]" />

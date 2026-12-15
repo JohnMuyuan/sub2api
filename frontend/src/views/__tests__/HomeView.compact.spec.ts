@@ -1,9 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { mount, RouterLinkStub } from '@vue/test-utils'
+import { flushPromises, mount, RouterLinkStub } from '@vue/test-utils'
 
 import HomeView from '../HomeView.vue'
 
-const { appStore, authStore } = vi.hoisted(() => ({
+const { appStore, authStore, getModelPlazaMock } = vi.hoisted(() => ({
   appStore: {
     cachedPublicSettings: {} as Record<string, unknown>,
     siteName: 'Fallback site',
@@ -11,6 +11,8 @@ const { appStore, authStore } = vi.hoisted(() => ({
     docUrl: '',
     publicSettingsLoaded: true,
     fetchPublicSettings: vi.fn(),
+    showSuccess: vi.fn(),
+    showError: vi.fn(),
   },
   authStore: {
     isAuthenticated: false,
@@ -18,6 +20,11 @@ const { appStore, authStore } = vi.hoisted(() => ({
     user: null as { email?: string } | null,
     checkAuth: vi.fn(),
   },
+  getModelPlazaMock: vi.fn(),
+}))
+
+vi.mock('@/api/modelPlaza', () => ({
+  getModelPlaza: (...args: unknown[]) => getModelPlazaMock(...args),
 }))
 
 vi.mock('@/stores', () => ({
@@ -73,6 +80,8 @@ describe('HomeView compact mode', () => {
     authStore.user = null
     authStore.checkAuth.mockClear()
     appStore.fetchPublicSettings.mockClear()
+    getModelPlazaMock.mockReset()
+    getModelPlazaMock.mockResolvedValue({ description: '', groups: [] })
     localStorage.clear()
     vi.spyOn(window, 'matchMedia').mockReturnValue({ matches: false } as MediaQueryList)
   })
@@ -180,5 +189,132 @@ describe('HomeView compact mode', () => {
     })
 
     expect(modelPlazaDestination(wrapper)).toBeUndefined()
+  })
+})
+
+describe('HomeView default landing page', () => {
+  beforeEach(() => {
+    authStore.isAuthenticated = false
+    authStore.isAdmin = false
+    authStore.user = null
+    authStore.checkAuth.mockClear()
+    appStore.fetchPublicSettings.mockClear()
+    getModelPlazaMock.mockReset()
+    getModelPlazaMock.mockResolvedValue({ description: '', groups: [] })
+    localStorage.clear()
+    vi.spyOn(window, 'matchMedia').mockReturnValue({ matches: false } as MediaQueryList)
+  })
+
+  it('renders API base URL, interactive code tabs, pricing, FAQ, and omits upstream GitHub link', async () => {
+    const wrapper = mountHome({
+      site_name: 'Ai.YP.MK',
+      api_base_url: 'https://ai.yp.mk/',
+      registration_enabled: false,
+      model_plaza_enabled: false,
+    })
+
+    expect(wrapper.text()).toContain('https://ai.yp.mk')
+    expect(wrapper.html()).not.toContain('github.com/Wei-Shaw/sub2api')
+    expect(wrapper.find('#pricing').exists()).toBe(true)
+    expect(wrapper.findAll('#faq details').length).toBe(6)
+    expect(wrapper.find('#faq summary h3').exists()).toBe(false)
+    expect(wrapper.text()).toContain('home.ctaBanner.primaryInvite')
+
+    const codeTabs = wrapper.findAll('.home-code-tab')
+    expect(codeTabs.map((tab) => tab.text())).toEqual(['Claude Code', 'Codex', 'OpenAI SDK', 'Gemini CLI', 'cURL'])
+    await codeTabs[2].trigger('click')
+    expect(codeTabs[2].attributes('aria-selected')).toBe('true')
+    expect(wrapper.find('.home-code-card').text()).toContain('https://ai.yp.mk/v1')
+    wrapper.unmount()
+  })
+
+  it('fetches and displays live public model plaza preview and group multipliers', async () => {
+    getModelPlazaMock.mockResolvedValue({
+      description: 'Custom **note**',
+      groups: [
+        {
+          id: 1,
+          name: 'Claude Public',
+          description: '',
+          platform: 'anthropic',
+          subscription_type: 'standard',
+          rate_multiplier: 0.8,
+          peak_rate_enabled: false,
+          peak_start: '',
+          peak_end: '',
+          peak_rate_multiplier: 1,
+          is_exclusive: false,
+          image_rate_independent: false,
+          image_rate_multiplier: 1,
+          video_rate_independent: false,
+          video_rate_multiplier: 1,
+          long_context_pricing_enabled: false,
+          models: [
+            {
+              name: 'claude-sonnet-4-6',
+              platform: 'anthropic',
+              pricing: {
+                billing_mode: 'token',
+                input_price: 3e-6,
+                output_price: 1.5e-5,
+                cache_write_price: null,
+                cache_read_price: null,
+                image_input_price: null,
+                image_output_price: null,
+                per_request_price: null,
+                intervals: [],
+              },
+              official_pricing: null,
+            },
+          ],
+        },
+      ],
+    })
+
+    const wrapper = mountHome({
+      model_plaza_enabled: true,
+      model_plaza_require_auth: false,
+    })
+    await flushPromises()
+
+    expect(getModelPlazaMock).toHaveBeenCalledOnce()
+    expect(wrapper.find('#models').text()).toContain('claude-sonnet-4-6')
+    expect(wrapper.find('#pricing').text()).toContain('Claude Public')
+    expect(wrapper.find('#pricing').text()).toContain('0.8×')
+    expect(wrapper.find('#pricing').html()).toContain('<strong>note</strong>')
+    wrapper.unmount()
+  })
+
+  it('shows locked placeholder without fetching when model plaza requires auth', async () => {
+    const wrapper = mountHome({
+      model_plaza_enabled: true,
+      model_plaza_require_auth: true,
+    })
+    await flushPromises()
+
+    expect(getModelPlazaMock).not.toHaveBeenCalled()
+    expect(wrapper.find('#models').text()).toContain('home.plazaPreview.lockedTitle')
+    wrapper.unmount()
+  })
+
+  it('respects channel monitor feature flag and user sidebar hidden routes for status monitor entry', () => {
+    const enabled = mountHome({ channel_monitor_enabled: true })
+    expect(enabled.find('[data-testid="home-status-monitor-link"]').exists()).toBe(true)
+    enabled.unmount()
+
+    const hiddenForUser = mountHome({
+      channel_monitor_enabled: true,
+      user_sidebar_hidden_items: ['/monitor'],
+    })
+    expect(hiddenForUser.find('[data-testid="home-status-monitor-link"]').exists()).toBe(false)
+    hiddenForUser.unmount()
+
+    authStore.isAdmin = true
+    const visibleForAdmin = mountHome({
+      channel_monitor_enabled: true,
+      user_sidebar_hidden_items: ['/monitor'],
+    })
+    expect(visibleForAdmin.find('[data-testid="home-status-monitor-link"]').exists()).toBe(true)
+    visibleForAdmin.unmount()
   })
 })

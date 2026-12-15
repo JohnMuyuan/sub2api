@@ -1,9 +1,51 @@
 <template>
   <div class="space-y-5">
-    <!-- 页头(独立形态下展示标题;后台形态 AppHeader 已有页面标题) -->
-    <div v-if="!embedded">
-      <h1 class="text-2xl font-bold tracking-tight text-gray-900 dark:text-white sm:text-3xl">{{ t('modelPlaza.title') }}</h1>
-      <p class="mt-1.5 text-sm text-gray-500 dark:text-dark-400">{{ t('modelPlaza.description') }}</p>
+    <!-- 页头(独立形态下展示标题与实时概览指标;后台形态 AppHeader 已有页面标题) -->
+    <div
+      v-if="!embedded"
+      class="flex flex-col gap-5 rounded-2xl border border-gray-200/80 bg-white p-6 shadow-card dark:border-dark-800 dark:bg-dark-900/60 lg:flex-row lg:items-end lg:justify-between lg:p-7"
+    >
+      <div class="max-w-2xl space-y-2">
+        <p class="text-xs font-semibold uppercase tracking-widest text-primary-700 dark:text-primary-400">
+          {{ t('modelPlaza.stats.kicker') }}
+        </p>
+        <h1 class="text-2xl font-bold tracking-tight text-gray-900 dark:text-white sm:text-3xl">
+          {{ t('modelPlaza.title') }}
+        </h1>
+        <p class="text-sm leading-relaxed text-gray-600 dark:text-dark-300">
+          {{ t('modelPlaza.description') }}
+        </p>
+      </div>
+
+      <dl
+        v-if="!loading && !error && response"
+        class="grid shrink-0 grid-cols-3 divide-x divide-gray-200 rounded-xl border border-gray-200/80 bg-gray-50/70 tabular-nums dark:divide-dark-700 dark:border-dark-700/80 dark:bg-dark-950/60"
+      >
+        <div class="px-4 py-2.5 text-center sm:px-5">
+          <dt class="text-[11px] font-medium text-gray-500 dark:text-dark-400">
+            {{ t('modelPlaza.stats.platforms') }}
+          </dt>
+          <dd class="mt-0.5 text-lg font-semibold text-gray-900 dark:text-white sm:text-xl">
+            {{ overview.platformCount }}
+          </dd>
+        </div>
+        <div class="px-4 py-2.5 text-center sm:px-5">
+          <dt class="text-[11px] font-medium text-gray-500 dark:text-dark-400">
+            {{ t('modelPlaza.stats.groups') }}
+          </dt>
+          <dd class="mt-0.5 text-lg font-semibold text-gray-900 dark:text-white sm:text-xl">
+            {{ overview.groupCount }}
+          </dd>
+        </div>
+        <div class="px-4 py-2.5 text-center sm:px-5">
+          <dt class="text-[11px] font-medium text-gray-500 dark:text-dark-400">
+            {{ t('modelPlaza.stats.models') }}
+          </dt>
+          <dd class="mt-0.5 text-lg font-semibold text-gray-900 dark:text-white sm:text-xl">
+            {{ overview.modelCount }}
+          </dd>
+        </div>
+      </dl>
     </div>
 
     <div v-if="!loading && !error && response" class="rounded-2xl border border-gray-100 bg-white px-5 py-4 dark:border-dark-700 dark:bg-dark-800/50" data-testid="plaza-currency">
@@ -43,7 +85,7 @@
       {{ t('modelPlaza.loadFailed') }}
     </div>
     <template v-else>
-      <!-- 筛选区:平台 → 分组 → 倍率 -->
+      <!-- 筛选区:平台 → 分组 → 倍率 → 可选计费方式 → 搜索 -->
       <PlazaFilterBar
         :platforms="platforms"
         :groups="groupOptions"
@@ -52,15 +94,55 @@
         :group-id="selectedGroupId"
         :rate="selectedRate"
         :search="searchQuery"
+        :billing-modes="availableBillingModes"
+        :billing-mode="selectedBillingMode"
         @update:platform="selectedPlatform = $event"
         @update:group-id="selectedGroupId = $event"
         @update:rate="selectedRate = $event"
         @update:search="searchQuery = $event"
+        @update:billing-mode="selectedBillingMode = $event"
       />
+
+      <!-- 结果摘要与视图切换 -->
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <p class="text-xs font-medium tabular-nums text-gray-500 dark:text-dark-400">
+          {{ t('modelPlaza.stats.showing', { models: filteredModelCount, groups: filteredGroups.length }) }}
+        </p>
+        <div
+          class="hidden items-center rounded-lg border border-gray-200 bg-white p-0.5 dark:border-dark-700 dark:bg-dark-900 md:inline-flex"
+          role="group"
+          :aria-label="t('modelPlaza.view.label')"
+        >
+          <button
+            type="button"
+            class="cursor-pointer rounded-md px-2.5 py-1 text-xs font-medium transition-colors"
+            :class="viewMode !== 'cards' ? 'bg-gray-900 text-white dark:bg-white dark:text-gray-900' : 'text-gray-600 hover:text-gray-900 dark:text-dark-300 dark:hover:text-white'"
+            :aria-pressed="viewMode !== 'cards'"
+            @click="viewMode = 'table'"
+          >
+            {{ t('modelPlaza.view.table') }}
+          </button>
+          <button
+            type="button"
+            class="cursor-pointer rounded-md px-2.5 py-1 text-xs font-medium transition-colors"
+            :class="viewMode === 'cards' ? 'bg-gray-900 text-white dark:bg-white dark:text-gray-900' : 'text-gray-600 hover:text-gray-900 dark:text-dark-300 dark:hover:text-white'"
+            :aria-pressed="viewMode === 'cards'"
+            @click="viewMode = 'cards'"
+          >
+            {{ t('modelPlaza.view.cards') }}
+          </button>
+        </div>
+      </div>
 
       <!-- 分组分节的模型清单(默认按生效倍率升序) -->
       <div v-if="filteredGroups.length > 0" class="space-y-5">
-        <PlazaGroupSection v-for="g in filteredGroups" :key="g.id" :group="g" :price-display="priceDisplay" />
+        <PlazaGroupSection
+          v-for="g in filteredGroups"
+          :key="g.id"
+          :group="g"
+          :price-display="priceDisplay"
+          :view-mode="viewMode"
+        />
       </div>
       <div
         v-else
@@ -81,8 +163,14 @@ import Icon from '@/components/icons/Icon.vue'
 import PlazaFilterBar from './PlazaFilterBar.vue'
 import PlazaGroupSection from './PlazaGroupSection.vue'
 import type { ModelPlazaGroup, ModelPlazaResponse } from '@/api/modelPlaza'
+import type { BillingMode } from '@/constants/channel'
 import { useAuthStore } from '@/stores/auth'
 import { hasPlazaCurrencyRates, type PlazaPriceDisplay } from '@/utils/plazaCurrency'
+import {
+  billingCategoryOrder,
+  buildPlazaOverviewStats,
+  getModelBillingMode
+} from '@/utils/plazaPricingSummary'
 
 const props = defineProps<{
   response: ModelPlazaResponse | null
@@ -90,6 +178,8 @@ const props = defineProps<{
   error?: boolean
   /** 后台内嵌形态(AppLayout 内):隐藏页头。 */
   embedded?: boolean
+  /** 从首页/外链传入的初始平台筛选值。 */
+  initialPlatform?: string
 }>()
 
 const { t } = useI18n()
@@ -104,12 +194,40 @@ const priceDisplay = computed<PlazaPriceDisplay | undefined>(() => {
 })
 const exchangeRateLabel = computed(() => priceDisplay.value?.usdToCny.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 6 }))
 
-const selectedPlatform = ref<string>('all')
+const selectedPlatform = ref<string>(props.initialPlatform?.trim() || 'all')
 const selectedGroupId = ref<number | 'all'>('all')
 const selectedRate = ref<number | 'all'>('all')
+const selectedBillingMode = ref<BillingMode | 'all'>('all')
 const searchQuery = ref('')
+const viewMode = ref<'auto' | 'table' | 'cards'>('auto')
 
-const searchActive = computed(() => searchQuery.value.trim() !== '')
+watch(
+  () => props.initialPlatform,
+  (next) => {
+    selectedPlatform.value = next?.trim() || 'all'
+    selectedGroupId.value = 'all'
+  }
+)
+
+const overview = computed(() => buildPlazaOverviewStats(props.response?.groups ?? []))
+
+const availableBillingModes = computed<BillingMode[]>(() => {
+  const modes = new Set<BillingMode>()
+  for (const g of props.response?.groups ?? []) {
+    for (const m of g.models) {
+      modes.add(getModelBillingMode(m))
+    }
+  }
+  return [...modes].sort((a, b) => billingCategoryOrder(a) - billingCategoryOrder(b))
+})
+
+watch(availableBillingModes, (list) => {
+  if (selectedBillingMode.value !== 'all' && !list.includes(selectedBillingMode.value)) {
+    selectedBillingMode.value = 'all'
+  }
+})
+
+const searchActive = computed(() => searchQuery.value.trim() !== '' || selectedBillingMode.value !== 'all')
 
 const descriptionHtml = computed(() => {
   const md = props.response?.description?.trim()
@@ -125,6 +243,12 @@ function effectiveRate(g: ModelPlazaGroup): number {
 const platforms = computed(() =>
   [...new Set((props.response?.groups ?? []).map((g) => g.platform).filter(Boolean))].sort()
 )
+
+watch(platforms, (list) => {
+  if (selectedPlatform.value !== 'all' && list.length > 0 && !list.includes(selectedPlatform.value)) {
+    selectedPlatform.value = 'all'
+  }
+})
 
 const groupOptions = computed(() =>
   (props.response?.groups ?? []).map((g) => ({
@@ -158,6 +282,12 @@ const filteredGroups = computed(() => {
   if (selectedRate.value !== 'all') {
     groups = groups.filter((g) => effectiveRate(g) === selectedRate.value)
   }
+  if (selectedBillingMode.value !== 'all') {
+    const targetMode = selectedBillingMode.value
+    groups = groups
+      .map((g) => ({ ...g, models: g.models.filter((m) => getModelBillingMode(m) === targetMode) }))
+      .filter((g) => g.models.length > 0)
+  }
   // 模型名搜索:分组内只留命中的模型,整组无命中则隐藏该分组。
   const q = searchQuery.value.trim().toLowerCase()
   if (q) {
@@ -170,6 +300,10 @@ const filteredGroups = computed(() => {
     (a, b) => effectiveRate(a) - effectiveRate(b) || a.name.localeCompare(b.name)
   )
 })
+
+const filteredModelCount = computed(() =>
+  filteredGroups.value.reduce((total, group) => total + group.models.length, 0)
+)
 </script>
 
 <style scoped>

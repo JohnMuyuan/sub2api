@@ -859,6 +859,25 @@ export default {
     loadFailed: '加载模型广场失败',
     noSearchResult: '没有匹配的模型',
     anonymousHint: '登录后可查看你的专属分组与专属倍率',
+    groupModelsCount: '{count} 个模型',
+    stats: {
+      kicker: '模型目录与价目',
+      platforms: '已接入平台',
+      groups: '可用分组',
+      models: '可用模型',
+      showing: '当前显示 {models} 个模型 · {groups} 个分组'
+    },
+    view: {
+      label: '切换展示视图',
+      table: '表格',
+      cards: '卡片'
+    },
+    card: {
+      effective: '参考实付',
+      officialShort: '官方',
+      tiered: '阶梯计价',
+      timePricing: '分时倍率'
+    },
     currency: {
       customerLabel: '客户参考价：{currency}（折后）', credits: '站内额度',
       reference: '展示参考汇率：1 USD = {rate} CNY',
@@ -870,6 +889,8 @@ export default {
       platformLabel: '平台',
       groupLabel: '分组',
       rateLabel: '倍率',
+      billingLabel: '计费',
+      billingToken: '按 Token',
       modelLabel: '模型',
       searchPlaceholder: '搜索模型名称',
       all: '全部'
@@ -885,6 +906,7 @@ export default {
       longContextDisabledNote: '该分组未启用长上下文阶梯计费，超阈值请求仍按基础档计费，官方阶梯仅供参考'
     },
     table: {
+      regionLabel: '模型价格明细表',
       model: '模型',
       copyModelId: '复制模型 ID {model}',
       input: '输入',

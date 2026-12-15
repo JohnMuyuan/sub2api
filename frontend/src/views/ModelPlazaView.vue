@@ -4,17 +4,31 @@
     <ModelPlazaContent :response="data" :loading="loading" :error="loadFailed" embedded />
   </AppLayout>
 
-  <!-- 独立形态:自带导航条(logo/站名 + 登录/回后台) -->
-  <div v-else class="min-h-screen bg-gray-50 dark:bg-dark-950">
+  <!-- 独立形态:共享顶部导航条 + 页脚 -->
+  <div v-else class="flex min-h-screen flex-col bg-gray-50 text-gray-900 dark:bg-dark-950 dark:text-white">
     <PlazaNavBar />
-    <main class="mx-auto max-w-7xl px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
-      <ModelPlazaContent :response="data" :loading="loading" :error="loadFailed" />
+    <main class="mx-auto w-full max-w-7xl flex-1 px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
+      <ModelPlazaContent :response="data" :loading="loading" :error="loadFailed" :initial-platform="initialPlatform" />
     </main>
+    <footer class="border-t border-gray-200/80 px-4 py-6 text-sm text-gray-500 dark:border-dark-800 dark:text-dark-400 sm:px-6 lg:px-8">
+      <div class="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3">
+        <span>&copy; {{ currentYear }} {{ siteName }}</span>
+        <div class="flex flex-wrap items-center gap-4">
+          <RouterLink to="/home" class="transition-colors hover:text-gray-900 dark:hover:text-white">
+            {{ t('home.nav.home') }}
+          </RouterLink>
+          <RouterLink to="/key-usage" class="transition-colors hover:text-gray-900 dark:hover:text-white">
+            {{ t('home.nav.keyUsage') }}
+          </RouterLink>
+        </div>
+      </div>
+    </footer>
   </div>
 </template>
 
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { useRoute } from 'vue-router'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import PlazaNavBar from '@/components/modelPlaza/PlazaNavBar.vue'
@@ -23,12 +37,19 @@ import { getModelPlaza, type ModelPlazaResponse } from '@/api/modelPlaza'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
 
+const { t } = useI18n()
 const route = useRoute()
 const appStore = useAppStore()
 const authStore = useAuthStore()
 
 // embedded=1 但未登录(如转发的链接)自动降级为独立形态。
 const isEmbedded = computed(() => route.query.embedded === '1' && authStore.isAuthenticated)
+const initialPlatform = computed(() => {
+  const raw = route.query.platform
+  return typeof raw === 'string' && raw.trim() ? raw.trim() : 'all'
+})
+const siteName = computed(() => appStore.cachedPublicSettings?.site_name || appStore.siteName || 'Sub2API')
+const currentYear = computed(() => new Date().getFullYear())
 
 const data = ref<ModelPlazaResponse | null>(null)
 const loading = ref(true)

@@ -31,6 +31,9 @@
         >
           {{ t('modelPlaza.badges.subscription') }}
         </span>
+        <span class="ml-auto rounded-md bg-gray-100 px-2 py-0.5 font-mono text-xs tabular-nums text-gray-600 dark:bg-dark-800 dark:text-dark-300">
+          {{ t('modelPlaza.groupModelsCount', { count: group.models.length }) }}
+        </span>
       </div>
       <p v-if="group.description" class="mt-2 text-sm text-gray-500 dark:text-dark-400">
         {{ group.description }}
@@ -51,22 +54,28 @@
       </p>
     </header>
 
-    <!-- 模型价格表:整行(含 hover 底色/分区底色)顶到卡片边缘,左右留白由表格首列/末列的 padding 提供 -->
+    <!-- 模型价格表(桌面端/表格模式)与移动端自适应卡片视图 -->
     <div>
-      <PlazaModelPricingTable
-        v-if="group.models.length > 0"
-        :models="group.models"
-        :price-display="priceDisplay"
-        :platform="group.platform"
-        :rate-multiplier="group.rate_multiplier"
-        :user-rate-multiplier="group.user_rate_multiplier ?? null"
-        :image-rate-independent="group.image_rate_independent"
-        :image-rate-multiplier="group.image_rate_multiplier"
-        :video-rate-independent="group.video_rate_independent"
-        :video-rate-multiplier="group.video_rate_multiplier"
-        :peak-window="peakWindow"
-        :peak-rate-multiplier="group.peak_rate_multiplier"
-      />
+      <template v-if="group.models.length > 0">
+        <div :class="tableWrapClass">
+          <PlazaModelPricingTable
+            :models="group.models"
+            :price-display="priceDisplay"
+            :platform="group.platform"
+            :rate-multiplier="group.rate_multiplier"
+            :user-rate-multiplier="group.user_rate_multiplier ?? null"
+            :image-rate-independent="group.image_rate_independent"
+            :image-rate-multiplier="group.image_rate_multiplier"
+            :video-rate-independent="group.video_rate_independent"
+            :video-rate-multiplier="group.video_rate_multiplier"
+            :peak-window="peakWindow"
+            :peak-rate-multiplier="group.peak_rate_multiplier"
+          />
+        </div>
+        <div :class="cardWrapClass">
+          <PlazaModelCardList :group="group" :price-display="priceDisplay" />
+        </div>
+      </template>
       <p v-else class="px-5 py-4 text-center text-sm text-gray-400 dark:text-dark-500">
         {{ t('modelPlaza.detail.noModels') }}
       </p>
@@ -79,6 +88,7 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Icon from '@/components/icons/Icon.vue'
 import GroupBadge from '@/components/common/GroupBadge.vue'
+import PlazaModelCardList from './PlazaModelCardList.vue'
 import PlazaModelPricingTable from './PlazaModelPricingTable.vue'
 import type { ModelPlazaGroup } from '@/api/modelPlaza'
 import type { PlazaPriceDisplay } from '@/utils/plazaCurrency'
@@ -87,10 +97,28 @@ import { platformBorderStrongClass } from '@/utils/platformColors'
 import { hasPeakRate, formatPeakRateWindow, serverTimezoneLabel } from '@/utils/peak-rate'
 import { useAppStore } from '@/stores/app'
 
-const props = defineProps<{
-  group: ModelPlazaGroup
-  priceDisplay?: PlazaPriceDisplay
-}>()
+const props = withDefaults(
+  defineProps<{
+    group: ModelPlazaGroup
+    priceDisplay?: PlazaPriceDisplay
+    viewMode?: 'auto' | 'table' | 'cards'
+  }>(),
+  {
+    viewMode: 'auto'
+  }
+)
+
+const tableWrapClass = computed(() => {
+  if (props.viewMode === 'table') return ''
+  if (props.viewMode === 'cards') return 'hidden'
+  return 'hidden md:block'
+})
+
+const cardWrapClass = computed(() => {
+  if (props.viewMode === 'cards') return ''
+  if (props.viewMode === 'table') return 'hidden'
+  return 'md:hidden'
+})
 
 const { t } = useI18n()
 const appStore = useAppStore()

@@ -854,6 +854,25 @@ export default {
     loadFailed: 'Failed to load model plaza',
     noSearchResult: 'No matching models',
     anonymousHint: 'Sign in to see your exclusive groups and personal rates',
+    groupModelsCount: '{count} models',
+    stats: {
+      kicker: 'Model Catalog & Pricing',
+      platforms: 'Platforms',
+      groups: 'Groups',
+      models: 'Models',
+      showing: 'Showing {models} models across {groups} groups'
+    },
+    view: {
+      label: 'Switch display view',
+      table: 'Table',
+      cards: 'Cards'
+    },
+    card: {
+      effective: 'Estimated',
+      officialShort: 'Official',
+      tiered: 'Tiered',
+      timePricing: 'Time-based'
+    },
     currency: {
       customerLabel: 'Your reference price: {currency} (discounted)', credits: 'Wallet credits',
       reference: 'Display reference: 1 USD = {rate} CNY',
@@ -865,6 +884,8 @@ export default {
       platformLabel: 'Platform',
       groupLabel: 'Group',
       rateLabel: 'Rate',
+      billingLabel: 'Billing',
+      billingToken: 'Token',
       modelLabel: 'Model',
       searchPlaceholder: 'Search models',
       all: 'All'
@@ -880,6 +901,7 @@ export default {
       longContextDisabledNote: 'Long-context tier pricing is disabled for this group: requests above the threshold are billed at the base tier; official tiers are for reference only'
     },
     table: {
+      regionLabel: 'Model pricing table',
       model: 'Model',
       copyModelId: 'Copy model ID {model}',
       input: 'Input',

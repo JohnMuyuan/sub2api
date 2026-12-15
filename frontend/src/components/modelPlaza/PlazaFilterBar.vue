@@ -1,5 +1,5 @@
 <template>
-  <div class="space-y-3">
+  <div class="space-y-3 rounded-2xl border border-gray-200/80 bg-white p-4 shadow-card dark:border-dark-800 dark:bg-dark-900/60 sm:p-5">
     <!-- 一级:平台 -->
     <div class="flex items-start gap-2">
       <span class="min-w-[4.5rem] w-auto shrink-0 whitespace-nowrap pt-2 text-xs font-semibold uppercase tracking-wider text-gray-400 dark:text-dark-500">
@@ -10,14 +10,14 @@
           v-for="p in ['all', ...platforms]"
           :key="`platform-${p}`"
           type="button"
-          class="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-medium transition disabled:cursor-not-allowed disabled:opacity-40 disabled:grayscale"
+          class="inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-medium transition disabled:cursor-not-allowed disabled:opacity-40 disabled:grayscale"
           :class="p === 'all' ? chipClass(platform === 'all') : platform === p ? 'chip-tinted-active' : 'chip-tinted'"
           :style="p === 'all' ? undefined : { '--chip-accent': platformAccentColor(p) }"
           :disabled="p !== 'all' && !platformEnabled(p)"
           @click="$emit('update:platform', p)"
         >
-          <PlatformIcon v-if="p !== 'all'" :platform="p as GroupPlatform" size="xs" />
-          {{ p === 'all' ? t('modelPlaza.filters.all') : p }}
+          <PlatformIcon v-if="p !== 'all'" :platform="p as GroupPlatform" size="xs" aria-hidden="true" />
+          {{ p === 'all' ? t('modelPlaza.filters.all') : platformLabel(p) }}
         </button>
       </div>
     </div>
@@ -79,6 +79,33 @@
       </div>
     </div>
 
+    <!-- 可选:计费方式(仅当站点存在多种计费方式时展示) -->
+    <div v-if="(billingModes?.length ?? 0) > 1" class="flex items-start gap-2">
+      <span class="min-w-[4.5rem] w-auto shrink-0 whitespace-nowrap pt-2 text-xs font-semibold uppercase tracking-wider text-gray-400 dark:text-dark-500">
+        {{ t('modelPlaza.filters.billingLabel') }}
+      </span>
+      <div class="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          class="cursor-pointer rounded-lg px-3 py-1.5 text-sm font-medium transition"
+          :class="chipClass((billingMode ?? 'all') === 'all')"
+          @click="$emit('update:billingMode', 'all')"
+        >
+          {{ t('modelPlaza.filters.all') }}
+        </button>
+        <button
+          v-for="mode in billingModes"
+          :key="`billing-${mode}`"
+          type="button"
+          class="cursor-pointer rounded-lg px-3 py-1.5 text-sm font-medium transition"
+          :class="chipClass(billingMode === mode)"
+          @click="$emit('update:billingMode', mode)"
+        >
+          {{ billingModeLabel(mode) }}
+        </button>
+      </div>
+    </div>
+
     <!-- 四级:模型名搜索(纯前端过滤) -->
     <div class="flex flex-wrap items-start gap-2">
       <span class="min-w-[4.5rem] w-auto shrink-0 whitespace-nowrap pt-2 text-xs font-semibold uppercase tracking-wider text-gray-400 dark:text-dark-500">
@@ -114,7 +141,14 @@
 import { useI18n } from 'vue-i18n'
 import Icon from '@/components/icons/Icon.vue'
 import PlatformIcon from '@/components/common/PlatformIcon.vue'
-import { platformAccentColor } from '@/utils/platformColors'
+import {
+  BILLING_MODE_IMAGE,
+  BILLING_MODE_PER_REQUEST,
+  BILLING_MODE_TOKEN,
+  BILLING_MODE_VIDEO,
+  type BillingMode
+} from '@/constants/channel'
+import { platformAccentColor, platformLabel } from '@/utils/platformColors'
 import type { GroupPlatform } from '@/types'
 
 const props = defineProps<{
@@ -129,6 +163,9 @@ const props = defineProps<{
   rate: number | 'all'
   /** 模型名搜索词(纯前端过滤)。 */
   search: string
+  /** 可选计费方式列表;超过 1 种时展示快捷筛选行。 */
+  billingModes?: BillingMode[]
+  billingMode?: BillingMode | 'all'
 }>()
 
 defineEmits<{
@@ -136,9 +173,18 @@ defineEmits<{
   'update:groupId': [value: number | 'all']
   'update:rate': [value: number | 'all']
   'update:search': [value: string]
+  'update:billingMode': [value: BillingMode | 'all']
 }>()
 
 const { t } = useI18n()
+
+function billingModeLabel(mode: BillingMode): string {
+  if (mode === BILLING_MODE_TOKEN) return t('modelPlaza.filters.billingToken')
+  if (mode === BILLING_MODE_IMAGE) return t('modelPlaza.table.perImage')
+  if (mode === BILLING_MODE_VIDEO) return t('modelPlaza.table.perSecond')
+  if (mode === BILLING_MODE_PER_REQUEST) return t('modelPlaza.table.perRequest')
+  return mode
+}
 
 /**
  * 三个维度互为约束(faceted):某选项可点 ⟺ 在「其他两维」当前选择下仍有分组命中。
