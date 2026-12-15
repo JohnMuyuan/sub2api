@@ -149,7 +149,7 @@ export default {
       enableHint: 'No webhook required; hot-reloads on save. Supports image & video generation, inline parameter controls, album references, sessions, presets, and gallery.',
       statusRunning: 'Running {user}',
       statusStopped: 'Stopped',
-      botToken: 'Bot Token (@BotFather)',
+      botToken: "Bot Token ({'@'}BotFather)",
       tokenConfiguredPlaceholder: 'Configured ({masked}), leave blank to keep',
       proxyUrl: 'Proxy URL (optional)',
       publicBaseUrl: 'Public Base URL (optional)',

@@ -149,7 +149,7 @@ export default {
       enableHint: '无需配置 Webhook，保存后立即热重载生效；支持图片与视频生成、按钮调参、相册垫图与会话/预设/画廊。',
       statusRunning: '运行中 {user}',
       statusStopped: '未启动',
-      botToken: 'Bot Token（@BotFather）',
+      botToken: "Bot Token（{'@'}BotFather）",
       tokenConfiguredPlaceholder: '已配置（{masked}），留空保持不变',
       proxyUrl: '代理地址（可选）',
       publicBaseUrl: '站点公网地址（可选）',
