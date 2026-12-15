@@ -261,7 +261,7 @@ export default {
     channelMonitor: 'Channel Monitor',
     channelStatus: 'Channel Status',
     pelicanShowcase: 'Pelican Showcase',
-    imageStudio: 'Image Studio',
+    imageStudio: 'Media Studio',
     supportTickets: 'Support Tickets',
     riskControl: 'Risk Control',
     securityAudit: 'Security Audit',

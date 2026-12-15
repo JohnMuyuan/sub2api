@@ -23,22 +23,27 @@ func NewAdminImageStudioRepository(db *sql.DB) service.AdminImageStudioRepositor
 func (r *adminImageStudioRepository) CreateSession(ctx context.Context, session *service.ImageStudioSession) (*service.ImageStudioSession, error) {
 	const query = `
 		INSERT INTO admin_image_studio_sessions
-			(user_id, title, route_mode, group_id, account_id, model, aspect_ratio, image_size, image_count, multi_turn)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+			(user_id, title, media_type, route_mode, group_id, account_id, model, aspect_ratio, image_size, duration, image_count, multi_turn)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
 		RETURNING id, created_at, updated_at
 	`
 	out := *session
+	if out.MediaType == "" {
+		out.MediaType = "image"
+	}
 	err := r.db.QueryRowContext(
 		ctx,
 		query,
 		out.UserID,
 		out.Title,
+		out.MediaType,
 		out.RouteMode,
 		out.GroupID,
 		out.AccountID,
 		out.Model,
 		out.AspectRatio,
 		out.ImageSize,
+		out.Duration,
 		out.ImageCount,
 		out.MultiTurn,
 	).Scan(&out.ID, &out.CreatedAt, &out.UpdatedAt)
@@ -51,8 +56,8 @@ func (r *adminImageStudioRepository) CreateSession(ctx context.Context, session 
 func (r *adminImageStudioRepository) GetSession(ctx context.Context, id int64) (*service.ImageStudioSession, error) {
 	const query = `
 		SELECT
-			s.id, s.user_id, s.title, s.route_mode, s.group_id, s.account_id,
-			s.model, s.aspect_ratio, s.image_size, s.image_count, s.multi_turn,
+			s.id, s.user_id, s.title, s.media_type, s.route_mode, s.group_id, s.account_id,
+			s.model, s.aspect_ratio, s.image_size, s.duration, s.image_count, s.multi_turn,
 			s.created_at, s.updated_at,
 			COALESCE(stats.turn_count, 0),
 			COALESCE(stats.running_count, 0),
@@ -91,8 +96,8 @@ func (r *adminImageStudioRepository) ListSessions(ctx context.Context, search st
 	pattern := escapeStudioILIKE(search)
 	const query = `
 		SELECT
-			s.id, s.user_id, s.title, s.route_mode, s.group_id, s.account_id,
-			s.model, s.aspect_ratio, s.image_size, s.image_count, s.multi_turn,
+			s.id, s.user_id, s.title, s.media_type, s.route_mode, s.group_id, s.account_id,
+			s.model, s.aspect_ratio, s.image_size, s.duration, s.image_count, s.multi_turn,
 			s.created_at, s.updated_at,
 			COALESCE(stats.turn_count, 0),
 			COALESCE(stats.running_count, 0),
@@ -141,28 +146,36 @@ func (r *adminImageStudioRepository) UpdateSession(ctx context.Context, session 
 	const query = `
 		UPDATE admin_image_studio_sessions
 		SET title = $2,
-			route_mode = $3,
-			group_id = $4,
-			account_id = $5,
-			model = $6,
-			aspect_ratio = $7,
-			image_size = $8,
-			image_count = $9,
-			multi_turn = $10,
+			media_type = $3,
+			route_mode = $4,
+			group_id = $5,
+			account_id = $6,
+			model = $7,
+			aspect_ratio = $8,
+			image_size = $9,
+			duration = $10,
+			image_count = $11,
+			multi_turn = $12,
 			updated_at = NOW()
 		WHERE id = $1
 	`
+	mediaType := session.MediaType
+	if mediaType == "" {
+		mediaType = "image"
+	}
 	res, err := r.db.ExecContext(
 		ctx,
 		query,
 		session.ID,
 		session.Title,
+		mediaType,
 		session.RouteMode,
 		session.GroupID,
 		session.AccountID,
 		session.Model,
 		session.AspectRatio,
 		session.ImageSize,
+		session.Duration,
 		session.ImageCount,
 		session.MultiTurn,
 	)
@@ -237,19 +250,22 @@ func (r *adminImageStudioRepository) CreateTurn(ctx context.Context, turn *servi
 
 	const insertSQL = `
 		INSERT INTO admin_image_studio_turns (
-			session_id, user_id, prompt, model, upstream_model,
+			session_id, user_id, media_type, prompt, model, upstream_model,
 			route_mode, group_id, group_name, account_id, account_name, platform,
-			aspect_ratio, image_size, requested_count, status,
+			aspect_ratio, image_size, duration, requested_count, status,
 			response_text, error_message, latency_ms, reference_assets, output_assets
 		) VALUES (
-			$1, $2, $3, $4, $5,
-			$6, $7, $8, $9, $10, $11,
-			$12, $13, $14, $15,
-			$16, $17, $18, $19::jsonb, $20::jsonb
+			$1, $2, $3, $4, $5, $6,
+			$7, $8, $9, $10, $11, $12,
+			$13, $14, $15, $16, $17,
+			$18, $19, $20, $21::jsonb, $22::jsonb
 		)
 		RETURNING id, created_at
 	`
 	saved := *turn
+	if saved.MediaType == "" {
+		saved.MediaType = "image"
+	}
 	saved.ReferenceAssets = nonNilStudioAssets(turn.ReferenceAssets)
 	saved.OutputAssets = nonNilStudioAssets(turn.OutputAssets)
 	err = tx.QueryRowContext(
@@ -257,6 +273,7 @@ func (r *adminImageStudioRepository) CreateTurn(ctx context.Context, turn *servi
 		insertSQL,
 		saved.SessionID,
 		saved.UserID,
+		saved.MediaType,
 		saved.Prompt,
 		saved.Model,
 		saved.UpstreamModel,
@@ -268,6 +285,7 @@ func (r *adminImageStudioRepository) CreateTurn(ctx context.Context, turn *servi
 		saved.Platform,
 		saved.AspectRatio,
 		saved.ImageSize,
+		saved.Duration,
 		saved.RequestedCount,
 		saved.Status,
 		saved.ResponseText,
@@ -282,16 +300,18 @@ func (r *adminImageStudioRepository) CreateTurn(ctx context.Context, turn *servi
 
 	_, err = tx.ExecContext(ctx, `
 		UPDATE admin_image_studio_sessions
-		SET route_mode = $2,
-			group_id = $3,
-			account_id = $4,
-			model = $5,
-			aspect_ratio = $6,
-			image_size = $7,
-			image_count = $8,
+		SET media_type = $2,
+			route_mode = $3,
+			group_id = $4,
+			account_id = $5,
+			model = $6,
+			aspect_ratio = $7,
+			image_size = $8,
+			duration = $9,
+			image_count = $10,
 			updated_at = NOW()
 		WHERE id = $1
-	`, saved.SessionID, saved.RouteMode, saved.GroupID, saved.AccountID, saved.Model, saved.AspectRatio, saved.ImageSize, saved.RequestedCount)
+	`, saved.SessionID, saved.MediaType, saved.RouteMode, saved.GroupID, saved.AccountID, saved.Model, saved.AspectRatio, saved.ImageSize, saved.Duration, saved.RequestedCount)
 	if err != nil {
 		return nil, err
 	}
@@ -304,9 +324,9 @@ func (r *adminImageStudioRepository) CreateTurn(ctx context.Context, turn *servi
 func (r *adminImageStudioRepository) GetTurn(ctx context.Context, turnID int64) (*service.ImageStudioTurn, error) {
 	const query = `
 		SELECT
-			id, session_id, user_id, prompt, model, upstream_model,
+			id, session_id, user_id, media_type, prompt, model, upstream_model,
 			route_mode, group_id, group_name, account_id, account_name, platform,
-			aspect_ratio, image_size, requested_count, status,
+			aspect_ratio, image_size, duration, requested_count, status,
 			response_text, error_message, latency_ms, reference_assets, output_assets, created_at
 		FROM admin_image_studio_turns
 		WHERE id = $1
@@ -345,9 +365,9 @@ func (r *adminImageStudioRepository) UpdateTurn(ctx context.Context, turn *servi
 			output_assets = $12::jsonb
 		WHERE id = $1 AND status = 'running'
 		RETURNING
-			id, session_id, user_id, prompt, model, upstream_model,
+			id, session_id, user_id, media_type, prompt, model, upstream_model,
 			route_mode, group_id, group_name, account_id, account_name, platform,
-			aspect_ratio, image_size, requested_count, status,
+			aspect_ratio, image_size, duration, requested_count, status,
 			response_text, error_message, latency_ms, reference_assets, output_assets, created_at
 	`
 	updated, err := scanStudioTurn(tx.QueryRowContext(
@@ -409,9 +429,9 @@ func (r *adminImageStudioRepository) FailRunningTurnsBefore(ctx context.Context,
 func (r *adminImageStudioRepository) ListTurnsBySession(ctx context.Context, sessionID int64) ([]*service.ImageStudioTurn, error) {
 	const query = `
 		SELECT
-			id, session_id, user_id, prompt, model, upstream_model,
+			id, session_id, user_id, media_type, prompt, model, upstream_model,
 			route_mode, group_id, group_name, account_id, account_name, platform,
-			aspect_ratio, image_size, requested_count, status,
+			aspect_ratio, image_size, duration, requested_count, status,
 			response_text, error_message, latency_ms, reference_assets, output_assets, created_at
 		FROM admin_image_studio_turns
 		WHERE session_id = $1
@@ -476,9 +496,9 @@ func (r *adminImageStudioRepository) ListGalleryTurns(ctx context.Context, searc
 
 	const listSQL = `
 		SELECT
-			t.id, t.session_id, s.title, t.user_id, t.prompt, t.model, t.upstream_model,
+			t.id, t.session_id, s.title, t.user_id, t.media_type, t.prompt, t.model, t.upstream_model,
 			t.route_mode, t.group_id, t.group_name, t.account_id, t.account_name, t.platform,
-			t.aspect_ratio, t.image_size, t.requested_count, t.status,
+			t.aspect_ratio, t.image_size, t.duration, t.requested_count, t.status,
 			t.response_text, t.error_message, t.latency_ms, t.reference_assets, t.output_assets, t.created_at
 		FROM admin_image_studio_turns t
 		JOIN admin_image_studio_sessions s ON s.id = t.session_id
@@ -503,6 +523,7 @@ func (r *adminImageStudioRepository) ListGalleryTurns(ctx context.Context, searc
 			&row.Turn.SessionID,
 			&row.SessionTitle,
 			&row.Turn.UserID,
+			&row.Turn.MediaType,
 			&row.Turn.Prompt,
 			&row.Turn.Model,
 			&row.Turn.UpstreamModel,
@@ -514,6 +535,7 @@ func (r *adminImageStudioRepository) ListGalleryTurns(ctx context.Context, searc
 			&row.Turn.Platform,
 			&row.Turn.AspectRatio,
 			&row.Turn.ImageSize,
+			&row.Turn.Duration,
 			&row.Turn.RequestedCount,
 			&row.Turn.Status,
 			&row.Turn.ResponseText,
@@ -726,12 +748,14 @@ func scanStudioSessionScanner(scanner studioRowScanner) (*service.ImageStudioSes
 		&s.ID,
 		&s.UserID,
 		&s.Title,
+		&s.MediaType,
 		&s.RouteMode,
 		&s.GroupID,
 		&s.AccountID,
 		&s.Model,
 		&s.AspectRatio,
 		&s.ImageSize,
+		&s.Duration,
 		&s.ImageCount,
 		&s.MultiTurn,
 		&s.CreatedAt,
@@ -761,6 +785,7 @@ func scanStudioTurn(scanner studioRowScanner) (*service.ImageStudioTurn, error) 
 		&t.ID,
 		&t.SessionID,
 		&t.UserID,
+		&t.MediaType,
 		&t.Prompt,
 		&t.Model,
 		&t.UpstreamModel,
@@ -772,6 +797,7 @@ func scanStudioTurn(scanner studioRowScanner) (*service.ImageStudioTurn, error) 
 		&t.Platform,
 		&t.AspectRatio,
 		&t.ImageSize,
+		&t.Duration,
 		&t.RequestedCount,
 		&t.Status,
 		&t.ResponseText,

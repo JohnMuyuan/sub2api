@@ -17,7 +17,6 @@ import (
 	"image/jpeg"
 	_ "image/png"
 	"io"
-	"mime"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -109,30 +108,34 @@ type ImageStudioCreatePresetInput struct {
 }
 
 type ImageStudioSession struct {
-	ID          int64             `json:"id"`
-	UserID      int64             `json:"user_id"`
-	Title       string            `json:"title"`
-	RouteMode   string            `json:"route_mode"`
-	GroupID     *int64            `json:"group_id,omitempty"`
-	AccountID   *int64            `json:"account_id,omitempty"`
-	Model       string            `json:"model"`
-	AspectRatio string            `json:"aspect_ratio"`
-	ImageSize   string            `json:"image_size"`
-	ImageCount  int               `json:"image_count"`
-	MultiTurn    bool              `json:"multi_turn"`
-	TurnCount    int               `json:"turn_count"`
-	RunningCount int               `json:"running_count"`
-	LastModel    string            `json:"last_model,omitempty"`
-	CoverURL    string            `json:"cover_url,omitempty"`
-	CoverAsset  *ImageStudioAsset `json:"-"`
-	CreatedAt   time.Time         `json:"created_at"`
-	UpdatedAt   time.Time         `json:"updated_at"`
+	ID            int64             `json:"id"`
+	UserID        int64             `json:"user_id"`
+	Title         string            `json:"title"`
+	MediaType     string            `json:"media_type"`
+	RouteMode     string            `json:"route_mode"`
+	GroupID       *int64            `json:"group_id,omitempty"`
+	AccountID     *int64            `json:"account_id,omitempty"`
+	Model         string            `json:"model"`
+	AspectRatio   string            `json:"aspect_ratio"`
+	ImageSize     string            `json:"image_size"`
+	Duration      int               `json:"duration,omitempty"`
+	ImageCount    int               `json:"image_count"`
+	MultiTurn     bool              `json:"multi_turn"`
+	TurnCount     int               `json:"turn_count"`
+	RunningCount  int               `json:"running_count"`
+	LastModel     string            `json:"last_model,omitempty"`
+	CoverURL      string            `json:"cover_url,omitempty"`
+	CoverMimeType string            `json:"cover_mime_type,omitempty"`
+	CoverAsset    *ImageStudioAsset `json:"-"`
+	CreatedAt     time.Time         `json:"created_at"`
+	UpdatedAt     time.Time         `json:"updated_at"`
 }
 
 type ImageStudioTurn struct {
 	ID              int64              `json:"id"`
 	SessionID       int64              `json:"session_id"`
 	UserID          int64              `json:"user_id"`
+	MediaType       string             `json:"media_type"`
 	Prompt          string             `json:"prompt"`
 	Model           string             `json:"model"`
 	UpstreamModel   string             `json:"upstream_model,omitempty"`
@@ -144,6 +147,7 @@ type ImageStudioTurn struct {
 	Platform        string             `json:"platform,omitempty"`
 	AspectRatio     string             `json:"aspect_ratio"`
 	ImageSize       string             `json:"image_size"`
+	Duration        int                `json:"duration,omitempty"`
 	RequestedCount  int                `json:"requested_count"`
 	Status          string             `json:"status"`
 	ResponseText    string             `json:"response_text,omitempty"`
@@ -169,6 +173,7 @@ type ImageStudioGalleryItem struct {
 	TurnID        int64            `json:"turn_id"`
 	SessionID     int64            `json:"session_id"`
 	SessionTitle  string           `json:"session_title"`
+	MediaType     string           `json:"media_type"`
 	Prompt        string           `json:"prompt"`
 	Model         string           `json:"model"`
 	UpstreamModel string           `json:"upstream_model,omitempty"`
@@ -178,6 +183,7 @@ type ImageStudioGalleryItem struct {
 	Platform      string           `json:"platform,omitempty"`
 	AspectRatio   string           `json:"aspect_ratio"`
 	ImageSize     string           `json:"image_size"`
+	Duration      int              `json:"duration,omitempty"`
 	LatencyMs     int64            `json:"latency_ms"`
 	CreatedAt     time.Time        `json:"created_at"`
 }
@@ -187,17 +193,21 @@ type ImageStudioCatalogGroup struct {
 	Name                 string   `json:"name"`
 	Platform             string   `json:"platform"`
 	AllowImageGeneration bool     `json:"allow_image_generation"`
+	SupportsVideo        bool     `json:"supports_video"`
 	AccountCount         int      `json:"account_count"`
 	Models               []string `json:"models"`
+	VideoModels          []string `json:"video_models,omitempty"`
 }
 
 type ImageStudioCatalogAccount struct {
-	ID       int64    `json:"id"`
-	Name     string   `json:"name"`
-	Platform string   `json:"platform"`
-	Type     string   `json:"type"`
-	GroupIDs []int64  `json:"group_ids"`
-	Models   []string `json:"models"`
+	ID            int64    `json:"id"`
+	Name          string   `json:"name"`
+	Platform      string   `json:"platform"`
+	Type          string   `json:"type"`
+	SupportsVideo bool     `json:"supports_video"`
+	GroupIDs      []int64  `json:"group_ids"`
+	Models        []string `json:"models"`
+	VideoModels   []string `json:"video_models,omitempty"`
 }
 
 type ImageStudioCatalog struct {
@@ -216,6 +226,7 @@ type ImageStudioUploadInput struct {
 
 type ImageStudioGenerateInput struct {
 	SessionID          int64                    `json:"session_id"`
+	MediaType          string                   `json:"media_type"`
 	Prompt             string                   `json:"prompt"`
 	RouteMode          string                   `json:"route_mode"`
 	GroupID            *int64                   `json:"group_id"`
@@ -223,6 +234,7 @@ type ImageStudioGenerateInput struct {
 	Model              string                   `json:"model"`
 	AspectRatio        string                   `json:"aspect_ratio"`
 	ImageSize          string                   `json:"image_size"`
+	Duration           int                      `json:"duration"`
 	InputFidelity      string                   `json:"input_fidelity"`
 	Count              int                      `json:"count"`
 	MultiTurn          bool                     `json:"multi_turn"`
@@ -386,8 +398,8 @@ func (s *AdminImageStudioService) VerifyAndResolveAsset(localKey string, exp int
 	if statErr != nil || info.IsDir() {
 		return "", "", ErrImageStudioAssetNotFound
 	}
-	mimeType := mime.TypeByExtension(strings.ToLower(filepath.Ext(fullPath)))
-	if mimeType == "" {
+	mimeType := studioMimeFromPath(fullPath)
+	if mimeType == "application/octet-stream" {
 		mimeType = "image/png"
 	}
 	return fullPath, mimeType, nil
@@ -543,8 +555,10 @@ func (s *AdminImageStudioService) decorateSession(sess *ImageStudioSession) *Ima
 	if sess == nil {
 		return nil
 	}
+	sess.MediaType = normalizeStudioMediaType(sess.MediaType)
 	if sess.CoverAsset != nil {
 		sess.CoverURL = s.assetPublicURL(*sess.CoverAsset)
+		sess.CoverMimeType = sess.CoverAsset.MimeType
 	}
 	return sess
 }
@@ -553,6 +567,7 @@ func (s *AdminImageStudioService) decorateTurn(turn *ImageStudioTurn) *ImageStud
 	if turn == nil {
 		return nil
 	}
+	turn.MediaType = normalizeStudioMediaType(turn.MediaType)
 	for i := range turn.ReferenceAssets {
 		turn.ReferenceAssets[i].URL = s.assetPublicURL(turn.ReferenceAssets[i])
 	}
@@ -754,10 +769,16 @@ func (s *AdminImageStudioService) GetCatalog(ctx context.Context) (*ImageStudioC
 	groupAccounts := make(map[int64][]Account)
 	catalog.Accounts = make([]ImageStudioCatalogAccount, 0, len(accounts))
 	for _, acc := range accounts {
-		if !studioPlatformSupportsImages(acc.Platform) {
+		supportsImg := studioPlatformSupportsImages(acc.Platform)
+		supportsVid := studioAccountSupportsVideo(&acc)
+		if !supportsImg && !supportsVid {
 			continue
 		}
-		models := candidateImageModelsForAccount(&acc)
+		var models []string
+		if supportsImg {
+			models = candidateImageModelsForAccount(&acc)
+		}
+		videoModels := candidateVideoModelsForAccount(&acc)
 		gids := slices.Clone(acc.GroupIDs)
 		for _, ag := range acc.AccountGroups {
 			if !slices.Contains(gids, ag.GroupID) {
@@ -768,12 +789,14 @@ func (s *AdminImageStudioService) GetCatalog(ctx context.Context) (*ImageStudioC
 			groupAccounts[gid] = append(groupAccounts[gid], acc)
 		}
 		catalog.Accounts = append(catalog.Accounts, ImageStudioCatalogAccount{
-			ID:       acc.ID,
-			Name:     acc.Name,
-			Platform: acc.Platform,
-			Type:     acc.Type,
-			GroupIDs: gids,
-			Models:   models,
+			ID:            acc.ID,
+			Name:          acc.Name,
+			Platform:      acc.Platform,
+			Type:          acc.Type,
+			SupportsVideo: supportsVid,
+			GroupIDs:      gids,
+			Models:        models,
+			VideoModels:   videoModels,
 		})
 	}
 	sort.Slice(catalog.Accounts, func(i, j int) bool {
@@ -788,10 +811,16 @@ func (s *AdminImageStudioService) GetCatalog(ctx context.Context) (*ImageStudioC
 		catalog.Groups = make([]ImageStudioCatalogGroup, 0, len(groups))
 		for _, g := range groups {
 			bound := groupAccounts[g.ID]
-			if !studioGroupSupportsImages(&g, bound) {
+			supportsImg := studioGroupSupportsImages(&g, bound)
+			supportsVid := studioGroupSupportsVideo(&g, bound)
+			if !supportsImg && !supportsVid {
 				continue
 			}
-			models := candidateImageModelsForGroup(&g, bound)
+			var models []string
+			if supportsImg {
+				models = candidateImageModelsForGroup(&g, bound)
+			}
+			videoModels := candidateVideoModelsForGroup(&g, bound)
 			count := int(g.AccountCount)
 			if len(bound) > count {
 				count = len(bound)
@@ -801,8 +830,10 @@ func (s *AdminImageStudioService) GetCatalog(ctx context.Context) (*ImageStudioC
 				Name:                 g.Name,
 				Platform:             g.Platform,
 				AllowImageGeneration: g.AllowImageGeneration,
+				SupportsVideo:        supportsVid || len(videoModels) > 0,
 				AccountCount:         count,
 				Models:               models,
+				VideoModels:          videoModels,
 			})
 		}
 	}
@@ -888,16 +919,27 @@ func (s *AdminImageStudioService) ListSessions(ctx context.Context, search strin
 }
 
 func (s *AdminImageStudioService) CreateSession(ctx context.Context, userID int64, in *ImageStudioSession) (*ImageStudioSession, error) {
+	mediaType := normalizeStudioMediaType(in.MediaType)
+	imageSize := normalizeStudioImageSize(in.ImageSize)
+	duration := 0
+	count := clampStudioCount(in.ImageCount)
+	if mediaType == imageStudioMediaVideo {
+		imageSize = normalizeStudioVideoResolution(in.ImageSize)
+		duration = normalizeStudioVideoDuration(in.Duration)
+		count = 1
+	}
 	sess := &ImageStudioSession{
 		UserID:      userID,
 		Title:       truncateStudioRunes(strings.TrimSpace(in.Title), 120),
+		MediaType:   mediaType,
 		RouteMode:   normalizeStudioRouteMode(in.RouteMode),
 		GroupID:     in.GroupID,
 		AccountID:   in.AccountID,
 		Model:       strings.TrimSpace(in.Model),
 		AspectRatio: normalizeStudioAspectRatio(in.AspectRatio),
-		ImageSize:   normalizeStudioImageSize(in.ImageSize),
-		ImageCount:  clampStudioCount(in.ImageCount),
+		ImageSize:   imageSize,
+		Duration:    duration,
+		ImageCount:  count,
 		MultiTurn:   in.MultiTurn,
 	}
 	created, err := s.repo.CreateSession(ctx, sess)
@@ -1180,6 +1222,7 @@ func (s *AdminImageStudioService) ListGallery(ctx context.Context, search string
 				TurnID:        row.Turn.ID,
 				SessionID:     row.Turn.SessionID,
 				SessionTitle:  row.SessionTitle,
+				MediaType:     normalizeStudioMediaType(row.Turn.MediaType),
 				Prompt:        row.Turn.Prompt,
 				Model:         row.Turn.Model,
 				UpstreamModel: row.Turn.UpstreamModel,
@@ -1189,6 +1232,7 @@ func (s *AdminImageStudioService) ListGallery(ctx context.Context, search string
 				Platform:      row.Turn.Platform,
 				AspectRatio:   row.Turn.AspectRatio,
 				ImageSize:     row.Turn.ImageSize,
+				Duration:      row.Turn.Duration,
 				LatencyMs:     row.Turn.LatencyMs,
 				CreatedAt:     row.Turn.CreatedAt,
 			})
@@ -1231,11 +1275,18 @@ func (s *AdminImageStudioService) Generate(ctx context.Context, userID int64, in
 	if model == "" {
 		return nil, infraerrors.BadRequest("MODEL_REQUIRED", "model is required")
 	}
+	mediaType := normalizeStudioMediaType(in.MediaType)
 	routeMode := normalizeStudioRouteMode(in.RouteMode)
 	aspectRatio := normalizeStudioAspectRatio(in.AspectRatio)
 	imageSize := normalizeStudioImageSize(in.ImageSize)
+	duration := 0
 	inputFidelity := normalizeStudioInputFidelity(in.InputFidelity)
 	count := clampStudioCount(in.Count)
+	if mediaType == imageStudioMediaVideo {
+		imageSize = normalizeStudioVideoResolution(in.ImageSize)
+		duration = normalizeStudioVideoDuration(in.Duration)
+		count = 1
+	}
 
 	var selectedGroup *Group
 	var directAccount *Account
@@ -1251,7 +1302,11 @@ func (s *AdminImageStudioService) Generate(ctx context.Context, userID int64, in
 		if !acc.IsActive() {
 			return nil, infraerrors.BadRequest("ACCOUNT_INACTIVE", "selected account is not active")
 		}
-		if !studioPlatformSupportsImages(acc.Platform) {
+		if mediaType == imageStudioMediaVideo {
+			if !studioAccountSupportsVideo(acc) {
+				return nil, infraerrors.BadRequest("UNSUPPORTED_VIDEO_PLATFORM", fmt.Sprintf("account %s (%s) does not support video generation", acc.Name, acc.Platform))
+			}
+		} else if !studioPlatformSupportsImages(acc.Platform) {
 			return nil, infraerrors.BadRequest("UNSUPPORTED_IMAGE_PLATFORM", fmt.Sprintf("platform %s does not support image generation", acc.Platform))
 		}
 		directAccount = acc
@@ -1270,7 +1325,7 @@ func (s *AdminImageStudioService) Generate(ctx context.Context, userID int64, in
 			return nil, infraerrors.Forbidden("MODEL_NOT_ALLOWED", fmt.Sprintf("model %s is not allowed by group %s", model, grp.Name))
 		}
 		selectedGroup = grp
-		list, candErr := s.selectGroupCandidates(ctx, grp, model)
+		list, candErr := s.selectGroupCandidatesForMedia(ctx, grp, model, mediaType)
 		if candErr != nil {
 			return nil, candErr
 		}
@@ -1312,12 +1367,14 @@ func (s *AdminImageStudioService) Generate(ctx context.Context, userID int64, in
 		created, err := s.repo.CreateSession(ctx, &ImageStudioSession{
 			UserID:      userID,
 			Title:       deriveStudioSessionTitle(prompt),
+			MediaType:   mediaType,
 			RouteMode:   routeMode,
 			GroupID:     in.GroupID,
 			AccountID:   in.AccountID,
 			Model:       model,
 			AspectRatio: aspectRatio,
 			ImageSize:   imageSize,
+			Duration:    duration,
 			ImageCount:  count,
 			MultiTurn:   in.MultiTurn,
 		})
@@ -1359,11 +1416,13 @@ func (s *AdminImageStudioService) Generate(ctx context.Context, userID int64, in
 	turn := &ImageStudioTurn{
 		SessionID:       sess.ID,
 		UserID:          userID,
+		MediaType:       mediaType,
 		Prompt:          prompt,
 		Model:           model,
 		RouteMode:       routeMode,
 		AspectRatio:     aspectRatio,
 		ImageSize:       imageSize,
+		Duration:        duration,
 		RequestedCount:  count,
 		Status:          imageStudioStatusRunning,
 		ReferenceAssets: refAssets,
@@ -1440,11 +1499,13 @@ func (s *AdminImageStudioService) runTurnAsync(
 	traceCollector.SetInboundStructured(http.MethodPost, "/api/v1/admin/image-studio/generate", map[string]any{
 		"session_id":      turn.SessionID,
 		"turn_id":         turn.ID,
+		"media_type":      turn.MediaType,
 		"prompt":          turn.Prompt,
 		"model":           turn.Model,
 		"route_mode":      turn.RouteMode,
 		"aspect_ratio":    turn.AspectRatio,
 		"image_size":      turn.ImageSize,
+		"duration":        turn.Duration,
 		"input_fidelity":  inputFidelity,
 		"requested_count": turn.RequestedCount,
 		"reference_count": len(refs),
@@ -1452,15 +1513,24 @@ func (s *AdminImageStudioService) runTurnAsync(
 	}, turn.Prompt)
 	taskCtx = usagetrace.WithCollector(taskCtx, traceCollector)
 
+	isVideo := normalizeStudioMediaType(turn.MediaType) == imageStudioMediaVideo
 	var usedAccount *Account
 	var runRes *studioAccountRunResult
 	var execErr error
 
 	if turn.RouteMode == imageStudioRouteAccount {
 		usedAccount = directAccount
-		runRes, execErr = runBatch(taskCtx, nil, directAccount, turn.Model, turn.Prompt, turn.AspectRatio, turn.ImageSize, inputFidelity, turn.RequestedCount, refs, history)
+		if isVideo {
+			runRes, execErr = s.executeAccountVideo(taskCtx, nil, directAccount, turn.Model, turn.Prompt, turn.AspectRatio, turn.ImageSize, normalizeStudioVideoDuration(turn.Duration), refs)
+		} else {
+			runRes, execErr = runBatch(taskCtx, nil, directAccount, turn.Model, turn.Prompt, turn.AspectRatio, turn.ImageSize, inputFidelity, turn.RequestedCount, refs, history)
+		}
 	} else {
 		maxTries := min(len(candidates), imageStudioMaxFailovers)
+		if isVideo && maxTries > 1 {
+			// Video jobs are billed asynchronously on creation; avoid duplicate submissions.
+			maxTries = 1
+		}
 		for i := 0; i < maxTries; i++ {
 			if taskCtx.Err() != nil {
 				execErr = taskCtx.Err()
@@ -1468,7 +1538,11 @@ func (s *AdminImageStudioService) runTurnAsync(
 			}
 			candidate := candidates[i]
 			usedAccount = &candidate
-			runRes, execErr = runBatch(taskCtx, selectedGroup, &candidate, turn.Model, turn.Prompt, turn.AspectRatio, turn.ImageSize, inputFidelity, turn.RequestedCount, refs, history)
+			if isVideo {
+				runRes, execErr = s.executeAccountVideo(taskCtx, selectedGroup, &candidate, turn.Model, turn.Prompt, turn.AspectRatio, turn.ImageSize, normalizeStudioVideoDuration(turn.Duration), refs)
+			} else {
+				runRes, execErr = runBatch(taskCtx, selectedGroup, &candidate, turn.Model, turn.Prompt, turn.AspectRatio, turn.ImageSize, inputFidelity, turn.RequestedCount, refs, history)
+			}
 			if execErr == nil && runRes != nil && len(runRes.Outputs) > 0 {
 				break
 			}
@@ -1521,6 +1595,9 @@ func (s *AdminImageStudioService) runTurnAsync(
 	}
 	if execErr != nil || runRes == nil || len(runRes.Outputs) == 0 {
 		msg := "upstream returned no images"
+		if isVideo {
+			msg = "upstream returned no video"
+		}
 		if execErr != nil {
 			msg = execErr.Error()
 		}
@@ -1528,7 +1605,11 @@ func (s *AdminImageStudioService) runTurnAsync(
 		return
 	}
 
-	saveCtx, saveCancel := context.WithTimeout(context.Background(), 60*time.Second)
+	saveTimeout := 60 * time.Second
+	if isVideo {
+		saveTimeout = imageStudioVideoSaveTimeout
+	}
+	saveCtx, saveCancel := context.WithTimeout(context.Background(), saveTimeout)
 	outAssets := make([]ImageStudioAsset, 0, len(runRes.Outputs))
 	for i, raw := range runRes.Outputs {
 		if taskCtx.Err() != nil {
@@ -1703,7 +1784,10 @@ func (s *AdminImageStudioService) prepareReferenceImages(
 			pt := priorTurns[i]
 			if pt.Status == "succeeded" && len(pt.OutputAssets) > 0 {
 				lastAsset := pt.OutputAssets[len(pt.OutputAssets)-1]
-				if data, mimeType, err := s.readAssetBytes(lastAsset); err == nil {
+				if isStudioVideoMime(lastAsset.MimeType) {
+					continue
+				}
+				if data, mimeType, err := s.readAssetBytes(lastAsset); err == nil && !isStudioVideoMime(mimeType) {
 					if lastAsset.Label == "" {
 						lastAsset.Label = "上一轮结果"
 					}
@@ -1718,6 +1802,10 @@ func (s *AdminImageStudioService) prepareReferenceImages(
 }
 
 func (s *AdminImageStudioService) selectGroupCandidates(ctx context.Context, group *Group, model string) ([]Account, error) {
+	return s.selectGroupCandidatesForMedia(ctx, group, model, imageStudioMediaImage)
+}
+
+func (s *AdminImageStudioService) selectGroupCandidatesForMedia(ctx context.Context, group *Group, model, mediaType string) ([]Account, error) {
 	if s.accountRepo == nil {
 		return nil, ErrNoAvailableAccounts
 	}
@@ -1725,10 +1813,18 @@ func (s *AdminImageStudioService) selectGroupCandidates(ctx context.Context, gro
 	if err != nil {
 		return nil, err
 	}
+	isVideo := normalizeStudioMediaType(mediaType) == imageStudioMediaVideo
 	filtered := make([]Account, 0, len(accounts))
 	groupID := group.ID
 	for _, acc := range accounts {
-		if !acc.IsSchedulable() || !studioPlatformSupportsImages(acc.Platform) {
+		if !acc.IsSchedulable() {
+			continue
+		}
+		if isVideo {
+			if !studioAccountSupportsVideo(&acc) {
+				continue
+			}
+		} else if !studioPlatformSupportsImages(acc.Platform) {
 			continue
 		}
 		if !acc.IsModelSupportedInGroup(&groupID, model) {
@@ -1737,6 +1833,9 @@ func (s *AdminImageStudioService) selectGroupCandidates(ctx context.Context, gro
 		filtered = append(filtered, acc)
 	}
 	if len(filtered) == 0 {
+		if isVideo {
+			return nil, infraerrors.ServiceUnavailable("NO_ELIGIBLE_VIDEO_ACCOUNT", "该分组暂无支持当前视频模型的可用账号")
+		}
 		return nil, infraerrors.ServiceUnavailable("NO_ELIGIBLE_IMAGE_ACCOUNT", "该分组暂无支持当前生图模型的可用账号")
 	}
 	sort.SliceStable(filtered, func(i, j int) bool {
@@ -2560,8 +2659,13 @@ func (s *AdminImageStudioService) recordStudioUsageBestEffort(userID int64, grou
 			}
 		}
 
+		isVideo := normalizeStudioMediaType(turn.MediaType) == imageStudioMediaVideo
+		imageCount := len(turn.OutputAssets)
 		var totalCost float64
-		if s.billingService != nil {
+		if isVideo {
+			imageCount = 0
+			sizeTier = normalizeStudioVideoResolution(turn.ImageSize)
+		} else if s.billingService != nil {
 			cost := s.billingService.CalculateImageCost(turn.Model, sizeTier, len(turn.OutputAssets), groupImgCfg, rateMultiplier)
 			if cost != nil {
 				totalCost = cost.TotalCost
@@ -2582,7 +2686,7 @@ func (s *AdminImageStudioService) recordStudioUsageBestEffort(userID int64, grou
 			RequestedModel:        turn.Model,
 			UpstreamModel:         &upstreamModel,
 			GroupID:               groupIDPtr,
-			ImageCount:            len(turn.OutputAssets),
+			ImageCount:            imageCount,
 			ImageSize:             &sizeTier,
 			TotalCost:             totalCost,
 			ActualCost:            0,
@@ -2860,10 +2964,16 @@ func detectAllowedStudioImageMime(data []byte) (string, bool) {
 func normalizeStudioImageMime(hint string, data []byte) string {
 	h := strings.ToLower(strings.TrimSpace(strings.Split(hint, ";")[0]))
 	switch h {
-	case "image/png", "image/jpeg", "image/webp", "image/gif":
+	case "image/png", "image/jpeg", "image/webp", "image/gif", "video/mp4", "video/webm", "video/quicktime":
 		return h
 	case "image/jpg":
 		return "image/jpeg"
+	}
+	if len(data) >= 12 && string(data[4:8]) == "ftyp" {
+		return normalizeStudioVideoMime(h, data)
+	}
+	if len(data) >= 4 && data[0] == 0x1a && data[1] == 0x45 && data[2] == 0xdf && data[3] == 0xa3 {
+		return "video/webm"
 	}
 	if len(data) > 0 {
 		detected := http.DetectContentType(data)
@@ -2882,6 +2992,12 @@ func studioExtForMime(mimeType string) string {
 		return ".webp"
 	case "image/gif":
 		return ".gif"
+	case "video/mp4":
+		return ".mp4"
+	case "video/webm":
+		return ".webm"
+	case "video/quicktime":
+		return ".mov"
 	default:
 		return ".png"
 	}

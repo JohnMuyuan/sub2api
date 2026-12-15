@@ -261,7 +261,7 @@ export default {
     channelMonitor: '渠道监控',
     channelStatus: '渠道状态',
     pelicanShowcase: '鹈鹕测智',
-    imageStudio: '图片生成站',
+    imageStudio: '媒体生成站',
     supportTickets: '网站工单',
     riskControl: '风控中心',
     securityAudit: '安全审计',

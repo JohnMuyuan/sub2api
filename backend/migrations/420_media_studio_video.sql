@@ -1,0 +1,7 @@
+ALTER TABLE admin_image_studio_sessions
+    ADD COLUMN IF NOT EXISTS media_type VARCHAR(16) NOT NULL DEFAULT 'image',
+    ADD COLUMN IF NOT EXISTS duration INT NOT NULL DEFAULT 0;
+
+ALTER TABLE admin_image_studio_turns
+    ADD COLUMN IF NOT EXISTS media_type VARCHAR(16) NOT NULL DEFAULT 'image',
+    ADD COLUMN IF NOT EXISTS duration INT NOT NULL DEFAULT 0;
