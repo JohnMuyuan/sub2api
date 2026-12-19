@@ -65,6 +65,7 @@ type Handlers struct {
 	UsageRecords     *UsageRecordsHandler
 	VideoTask        *VideoTaskHandler
 	Redeem           *RedeemHandler
+	Catfk            *CatfkHandler
 	Subscription     *SubscriptionHandler
 	Announcement     *AnnouncementHandler
 	ChannelMonitor   *ChannelMonitorUserHandler
@@ -86,6 +87,7 @@ type Handlers struct {
 	BatchImage       *BatchImageHandler
 	Team             *TeamHandler
 	Subsite          *SubsiteHandler
+	PublicTransit    *PublicTransitHandler
 }
 
 // BuildInfo contains build-time information

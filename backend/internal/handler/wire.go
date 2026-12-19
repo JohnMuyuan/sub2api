@@ -238,6 +238,7 @@ func ProvideHandlers(
 	usageRecordsHandler *UsageRecordsHandler,
 	videoTaskHandler *VideoTaskHandler,
 	redeemHandler *RedeemHandler,
+	catfkHandler *CatfkHandler,
 	subscriptionHandler *SubscriptionHandler,
 	announcementHandler *AnnouncementHandler,
 	channelMonitorUserHandler *ChannelMonitorUserHandler,
@@ -259,6 +260,7 @@ func ProvideHandlers(
 	batchImageHandler *BatchImageHandler,
 	teamHandler *TeamHandler,
 	subsiteHandler *SubsiteHandler,
+	publicTransitHandler *PublicTransitHandler,
 	_ *service.IdempotencyCoordinator,
 	_ *service.IdempotencyCleanupService,
 	_ *service.OpenAIQuotaAutoResetService,
@@ -274,6 +276,7 @@ func ProvideHandlers(
 		UsageRecords:     usageRecordsHandler,
 		VideoTask:        videoTaskHandler,
 		Redeem:           redeemHandler,
+		Catfk:            catfkHandler,
 		Subscription:     subscriptionHandler,
 		Announcement:     announcementHandler,
 		ChannelMonitor:   channelMonitorUserHandler,
@@ -295,6 +298,7 @@ func ProvideHandlers(
 		BatchImage:       batchImageHandler,
 		Team:             teamHandler,
 		Subsite:          subsiteHandler,
+		PublicTransit:    publicTransitHandler,
 	}
 }
 
@@ -314,6 +318,7 @@ var ProviderSet = wire.NewSet(
 	ratelimit.NewRateLimiter,
 	NewUsageRecordsHandler,
 	NewRedeemHandler,
+	NewCatfkHandler,
 	NewSubscriptionHandler,
 	NewAnnouncementHandler,
 	NewChannelMonitorUserHandler,
@@ -332,6 +337,7 @@ var ProviderSet = wire.NewSet(
 	NewModelPlazaHandler,
 	NewAsyncImageHandler,
 	ProvideBatchImageHandler,
+	NewPublicTransitHandler,
 
 	// Admin handlers
 	admin.NewDashboardHandler,

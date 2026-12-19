@@ -49,6 +49,15 @@
             <Icon name="grid" size="md" aria-hidden="true" />
             <span class="hidden sm:inline">{{ t('nav.modelPlaza') }}</span>
           </router-link>
+          <router-link
+            v-if="showPublicTransitEntry"
+            to="/public/transit"
+            class="flex h-10 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-sm font-medium text-gray-500 hover:bg-gray-100 hover:text-gray-700 dark:text-dark-400 dark:hover:bg-dark-800 dark:hover:text-white"
+            :title="t('publicTransit.nav')"
+          >
+            <Icon name="globe" size="md" />
+            <span class="hidden sm:inline">{{ t('publicTransit.nav') }}</span>
+          </router-link>
           <button
             type="button"
             class="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-gray-500 hover:bg-gray-100 dark:text-dark-400 dark:hover:bg-dark-800"
@@ -1410,6 +1419,9 @@ const modelPlazaEnabled = computed(() => isFeatureFlagEnabled(FeatureFlags.model
 const modelPlazaRequiresAuth = computed(() => settings.value?.model_plaza_require_auth === true)
 const showModelPlazaEntry = computed(
   () => modelPlazaEnabled.value && (isAuthenticated.value || !modelPlazaRequiresAuth.value)
+)
+const showPublicTransitEntry = computed(
+  () => settings.value?.public_transit_page_enabled === true
 )
 const showStatusMonitorEntry = computed(
   () =>

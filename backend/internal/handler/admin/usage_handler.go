@@ -300,7 +300,7 @@ func (h *UsageHandler) List(c *gin.Context) {
 	var startTime, endTime *time.Time
 	userTZ := c.Query("timezone") // Get user's timezone from request
 	if startDateStr := c.Query("start_date"); startDateStr != "" {
-		t, err := parseUsageDateBoundary(startDateStr, userTZ, false)
+		t, err := timezone.ParseUsageDateBoundary(startDateStr, userTZ, false)
 		if err != nil {
 			response.BadRequest(c, "Invalid start_date format, use YYYY-MM-DD or RFC3339 with timezone")
 			return
@@ -309,7 +309,7 @@ func (h *UsageHandler) List(c *gin.Context) {
 	}
 
 	if endDateStr := c.Query("end_date"); endDateStr != "" {
-		t, err := parseUsageDateBoundary(endDateStr, userTZ, true)
+		t, err := timezone.ParseUsageDateBoundary(endDateStr, userTZ, true)
 		if err != nil {
 			response.BadRequest(c, "Invalid end_date format, use YYYY-MM-DD or RFC3339 with timezone")
 			return
@@ -462,12 +462,12 @@ func (h *UsageHandler) Stats(c *gin.Context) {
 
 	if startDateStr != "" && endDateStr != "" {
 		var err error
-		startTime, err = parseUsageDateBoundary(startDateStr, userTZ, false)
+		startTime, err = timezone.ParseUsageDateBoundary(startDateStr, userTZ, false)
 		if err != nil {
 			response.BadRequest(c, "Invalid start_date format, use YYYY-MM-DD or RFC3339 with timezone")
 			return
 		}
-		endTime, err = parseUsageDateBoundary(endDateStr, userTZ, true)
+		endTime, err = timezone.ParseUsageDateBoundary(endDateStr, userTZ, true)
 		if err != nil {
 			response.BadRequest(c, "Invalid end_date format, use YYYY-MM-DD or RFC3339 with timezone")
 			return

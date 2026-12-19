@@ -1,137 +1,180 @@
 <template>
   <div class="space-y-6">
-    <!-- Standalone Hero Header & Search Dock -->
-    <section
-      v-if="!embedded"
-      class="plaza-hero relative overflow-hidden rounded-3xl border border-gray-200/80 bg-white px-5 py-8 shadow-sm dark:border-white/[0.08] dark:bg-dark-900/75 sm:px-8 sm:py-10"
-    >
-      <div class="plaza-hero-glow pointer-events-none absolute inset-0" aria-hidden="true" />
-      <div class="relative mx-auto flex max-w-3xl flex-col items-center text-center">
-        <div class="inline-flex items-center gap-2 rounded-full border border-primary-200/80 bg-primary-50/80 px-3 py-1 text-xs font-medium text-primary-800 dark:border-primary-800/70 dark:bg-primary-950/60 dark:text-primary-300">
-          <span class="h-1.5 w-1.5 rounded-full bg-primary-600 dark:bg-primary-400" aria-hidden="true" />
-          <span>{{ t('modelPlaza.stats.kicker') }}</span>
-        </div>
-
-        <h1 class="plaza-heading mt-4 text-3xl font-bold tracking-tight text-gray-950 dark:text-white sm:text-4xl lg:text-[2.75rem] lg:leading-[1.08]">
+    <!-- V2 Catalog Mode Header -->
+    <template v-if="isCatalog">
+      <header class="catalog-header text-center" :class="{ 'pt-4 sm:pt-7': !embedded }">
+        <h1 v-if="!embedded" class="text-3xl font-bold tracking-tight text-gray-950 dark:text-white sm:text-5xl">
           {{ t('modelPlaza.title') }}
         </h1>
-        <p class="plaza-lead mt-3 max-w-xl text-sm leading-relaxed text-gray-600 dark:text-dark-300 sm:text-base">
-          {{ t('modelPlaza.description') }}
+        <p v-if="!loading && !error" class="text-sm text-gray-600 dark:text-dark-300" :class="{ 'mt-3': !embedded }">
+          {{ t('modelPlaza.catalog.overview', { models: catalog.length, groups: populatedGroupCount }) }}
         </p>
-
-        <!-- Wide Search Bar -->
-        <div class="relative mt-6 w-full max-w-2xl">
-          <Icon
-            name="search"
-            size="md"
-            class="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-gray-400 dark:text-dark-400"
-            aria-hidden="true"
-          />
+        <label v-if="!loading && !error" class="relative mx-auto mt-5 block max-w-2xl">
+          <Icon name="search" class="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-gray-400" />
           <input
             ref="searchInputRef"
             v-model="searchQuery"
             type="search"
-            :placeholder="t('modelPlaza.filters.searchCommandPlaceholder')"
-            :aria-label="t('modelPlaza.filters.searchPlaceholder')"
-            class="h-12 w-full rounded-2xl border border-gray-200/90 bg-white/95 pl-12 pr-20 text-sm text-gray-900 shadow-lg shadow-slate-950/[0.04] transition-colors placeholder:text-gray-400 hover:border-gray-300 focus:border-primary-500 focus:outline-none dark:border-white/[0.1] dark:bg-dark-950/90 dark:text-white dark:shadow-black/30 dark:placeholder:text-dark-500 dark:hover:border-white/20 dark:focus:border-primary-400"
+            :placeholder="t('modelPlaza.catalog.search')"
+            :aria-label="t('modelPlaza.catalog.search')"
+            class="w-full rounded-2xl border border-gray-200 bg-white py-3.5 pl-12 pr-4 shadow-sm transition focus:border-primary-500 focus:outline-none focus:ring-4 focus:ring-primary-500/10 dark:border-dark-600 dark:bg-dark-800 dark:text-white"
             @keydown.escape="searchQuery = ''"
           />
-          <div class="absolute right-3 top-1/2 flex -translate-y-1/2 items-center gap-1.5">
-            <button
-              v-if="searchQuery"
-              type="button"
-              class="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-700 dark:hover:bg-dark-800 dark:hover:text-white"
-              :aria-label="t('common.close')"
-              @click="searchQuery = ''"
-            >
-              <Icon name="x" size="xs" aria-hidden="true" />
-            </button>
-            <kbd
-              v-else
-              class="hidden rounded-md border border-gray-200 bg-gray-50 px-1.5 py-0.5 font-mono text-[11px] font-medium text-gray-500 dark:border-dark-700 dark:bg-dark-800 dark:text-dark-400 sm:inline-block"
-            >
-              /
-            </kbd>
-          </div>
-        </div>
+        </label>
+      </header>
 
-        <!-- Compact Live Stats -->
-        <dl
-          v-if="!loading && !error && response"
-          class="mt-5 flex flex-wrap items-center justify-center gap-x-6 gap-y-2 text-xs tabular-nums text-gray-600 dark:text-dark-300"
-        >
-          <div class="flex items-center gap-1.5">
-            <dt class="text-gray-400 dark:text-dark-500">{{ t('modelPlaza.stats.platforms') }}</dt>
-            <dd class="font-mono text-sm font-semibold text-gray-950 dark:text-white">{{ overview.platformCount }}</dd>
-          </div>
-          <span class="h-3 w-px bg-gray-200 dark:bg-dark-700" aria-hidden="true" />
-          <div class="flex items-center gap-1.5">
-            <dt class="text-gray-400 dark:text-dark-500">{{ t('modelPlaza.stats.models') }}</dt>
-            <dd class="font-mono text-sm font-semibold text-gray-950 dark:text-white">{{ overview.modelCount }}</dd>
-          </div>
-          <span class="h-3 w-px bg-gray-200 dark:bg-dark-700" aria-hidden="true" />
-          <div class="flex items-center gap-1.5">
-            <dt class="text-gray-400 dark:text-dark-500">{{ t('modelPlaza.stats.groups') }}</dt>
-            <dd class="font-mono text-sm font-semibold text-gray-950 dark:text-white">{{ overview.groupCount }}</dd>
-          </div>
-        </dl>
-      </div>
-    </section>
-
-    <!-- Embedded compact search bar -->
-    <div v-else class="relative max-w-md">
-      <Icon
-        name="search"
-        size="sm"
-        class="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-gray-400 dark:text-dark-500"
-        aria-hidden="true"
-      />
-      <input
-        ref="searchInputRef"
-        v-model="searchQuery"
-        type="search"
-        :placeholder="t('modelPlaza.filters.searchCommandPlaceholder')"
-        :aria-label="t('modelPlaza.filters.searchPlaceholder')"
-        class="input h-10 rounded-xl pl-10 pr-9 text-sm"
-        @keydown.escape="searchQuery = ''"
-      />
-    </div>
-
-    <!-- Compact Currency & Auth Strip -->
-    <div
-      v-if="!loading && !error && response"
-      class="flex flex-col gap-2 rounded-2xl border border-gray-200/75 bg-white/80 px-4 py-3 text-xs dark:border-white/[0.07] dark:bg-dark-900/50"
-      data-testid="plaza-currency"
-    >
-      <div class="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5">
-        <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
-          <span v-if="priceDisplay" class="font-medium text-gray-700 dark:text-dark-200">
-            {{ t('modelPlaza.currency.customerLabel', { currency: priceDisplay.settings.customer_currency }) }}
-          </span>
-          <span v-if="priceDisplay" class="font-mono text-[11px] text-gray-500 dark:text-dark-400">
-            {{ t('modelPlaza.currency.reference', { rate: exchangeRateLabel }) }}
-          </span>
-          <span v-else class="text-gray-500 dark:text-dark-400">
-            {{ t('modelPlaza.currency.unavailable') }}
-          </span>
-        </div>
-
-        <p v-if="!isAuthenticated" class="inline-flex items-center gap-1 text-gray-500 dark:text-dark-400">
-          <Icon name="infoCircle" size="xs" class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-          {{ t('modelPlaza.anonymousHint') }}
-        </p>
-      </div>
-
-      <details v-if="priceDisplay" class="group text-gray-500 dark:text-dark-400">
-        <summary class="inline-flex cursor-pointer list-none items-center gap-1 text-[11px] font-medium text-gray-500 hover:text-gray-800 dark:text-dark-400 dark:hover:text-dark-200">
-          <span>{{ t('modelPlaza.currency.detailsToggle') }}</span>
-          <Icon name="chevronDown" size="xs" class="transition-transform group-open:rotate-180" aria-hidden="true" />
+      <details
+        v-if="!loading && !error && response"
+        class="mx-auto max-w-3xl text-center text-xs text-gray-500 dark:text-dark-300"
+        data-testid="plaza-currency"
+      >
+        <summary class="mb-2 cursor-pointer hover:text-primary-600">
+          {{ t('modelPlaza.catalog.pricing', { currency: priceDisplay?.settings.customer_currency ?? t('modelPlaza.currency.credits') }) }}
         </summary>
-        <p class="mt-1.5 leading-5">
-          {{ t('modelPlaza.currency.explanation', { value: priceDisplay.settings.wallet_unit_value, currency: priceDisplay.settings.wallet_currency }) }}
+        <div v-if="priceDisplay" class="flex flex-wrap items-center justify-between gap-3">
+          <span class="text-sm font-medium text-gray-700 dark:text-dark-200">{{ t('modelPlaza.catalog.sitePrice') + ' · ' + priceDisplay.settings.customer_currency }}</span>
+          <span class="text-xs text-gray-500 dark:text-dark-400">{{ t('modelPlaza.currency.reference', { rate: exchangeRateLabel }) }}</span>
+        </div>
+        <p class="text-xs leading-5 text-gray-500 dark:text-dark-400" :class="{ 'mt-2': priceDisplay }">
+          {{ currencyExplanation }}
         </p>
       </details>
-    </div>
+    </template>
+
+    <!-- V1 Card-First Hero Header & Search Dock -->
+    <template v-else>
+      <section
+        v-if="!embedded"
+        class="plaza-hero relative overflow-hidden rounded-3xl border border-gray-200/80 bg-white px-5 py-8 shadow-sm dark:border-white/[0.08] dark:bg-dark-900/75 sm:px-8 sm:py-10"
+      >
+        <div class="plaza-hero-glow pointer-events-none absolute inset-0" aria-hidden="true" />
+        <div class="relative mx-auto flex max-w-3xl flex-col items-center text-center">
+          <div class="inline-flex items-center gap-2 rounded-full border border-primary-200/80 bg-primary-50/80 px-3 py-1 text-xs font-medium text-primary-800 dark:border-primary-800/70 dark:bg-primary-950/60 dark:text-primary-300">
+            <span class="h-1.5 w-1.5 rounded-full bg-primary-600 dark:bg-primary-400" aria-hidden="true" />
+            <span>{{ t('modelPlaza.stats.kicker') }}</span>
+          </div>
+
+          <h1 class="plaza-heading mt-4 text-3xl font-bold tracking-tight text-gray-950 dark:text-white sm:text-4xl lg:text-[2.75rem] lg:leading-[1.08]">
+            {{ t('modelPlaza.title') }}
+          </h1>
+          <p class="plaza-lead mt-3 max-w-xl text-sm leading-relaxed text-gray-600 dark:text-dark-300 sm:text-base">
+            {{ t('modelPlaza.description') }}
+          </p>
+
+          <!-- Wide Search Bar -->
+          <div class="relative mt-6 w-full max-w-2xl">
+            <Icon
+              name="search"
+              size="md"
+              class="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-gray-400 dark:text-dark-400"
+              aria-hidden="true"
+            />
+            <input
+              ref="searchInputRef"
+              v-model="searchQuery"
+              type="search"
+              :placeholder="t('modelPlaza.filters.searchCommandPlaceholder')"
+              :aria-label="t('modelPlaza.filters.searchPlaceholder')"
+              class="h-12 w-full rounded-2xl border border-gray-200/90 bg-white/95 pl-12 pr-20 text-sm text-gray-900 shadow-lg shadow-slate-950/[0.04] transition-colors placeholder:text-gray-400 hover:border-gray-300 focus:border-primary-500 focus:outline-none dark:border-white/[0.1] dark:bg-dark-950/90 dark:text-white dark:shadow-black/30 dark:placeholder:text-dark-500 dark:hover:border-white/20 dark:focus:border-primary-400"
+              @keydown.escape="searchQuery = ''"
+            />
+            <div class="absolute right-3 top-1/2 flex -translate-y-1/2 items-center gap-1.5">
+              <button
+                v-if="searchQuery"
+                type="button"
+                class="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-700 dark:hover:bg-dark-800 dark:hover:text-white"
+                :aria-label="t('common.close')"
+                @click="searchQuery = ''"
+              >
+                <Icon name="x" size="xs" aria-hidden="true" />
+              </button>
+              <kbd
+                v-else
+                class="hidden rounded-md border border-gray-200 bg-gray-50 px-1.5 py-0.5 font-mono text-[11px] font-medium text-gray-500 dark:border-dark-700 dark:bg-dark-800 dark:text-dark-400 sm:inline-block"
+              >
+                /
+              </kbd>
+            </div>
+          </div>
+
+          <!-- Compact Live Stats -->
+          <dl
+            v-if="!loading && !error && response"
+            class="mt-5 flex flex-wrap items-center justify-center gap-x-6 gap-y-2 text-xs tabular-nums text-gray-600 dark:text-dark-300"
+          >
+            <div class="flex items-center gap-1.5">
+              <dt class="text-gray-400 dark:text-dark-500">{{ t('modelPlaza.stats.platforms') }}</dt>
+              <dd class="font-mono text-sm font-semibold text-gray-950 dark:text-white">{{ overview.platformCount }}</dd>
+            </div>
+            <span class="h-3 w-px bg-gray-200 dark:bg-dark-700" aria-hidden="true" />
+            <div class="flex items-center gap-1.5">
+              <dt class="text-gray-400 dark:text-dark-500">{{ t('modelPlaza.stats.models') }}</dt>
+              <dd class="font-mono text-sm font-semibold text-gray-950 dark:text-white">{{ overview.modelCount }}</dd>
+            </div>
+            <span class="h-3 w-px bg-gray-200 dark:bg-dark-700" aria-hidden="true" />
+            <div class="flex items-center gap-1.5">
+              <dt class="text-gray-400 dark:text-dark-500">{{ t('modelPlaza.stats.groups') }}</dt>
+              <dd class="font-mono text-sm font-semibold text-gray-950 dark:text-white">{{ overview.groupCount }}</dd>
+            </div>
+          </dl>
+        </div>
+      </section>
+
+      <!-- Embedded compact search bar -->
+      <div v-else class="relative max-w-md">
+        <Icon
+          name="search"
+          size="sm"
+          class="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-gray-400 dark:text-dark-500"
+          aria-hidden="true"
+        />
+        <input
+          ref="searchInputRef"
+          v-model="searchQuery"
+          type="search"
+          :placeholder="t('modelPlaza.filters.searchCommandPlaceholder')"
+          :aria-label="t('modelPlaza.filters.searchPlaceholder')"
+          class="input h-10 rounded-xl pl-10 pr-9 text-sm"
+          @keydown.escape="searchQuery = ''"
+        />
+      </div>
+
+      <!-- Compact Currency & Auth Strip -->
+      <div
+        v-if="!loading && !error && response"
+        class="flex flex-col gap-2 rounded-2xl border border-gray-200/75 bg-white/80 px-4 py-3 text-xs dark:border-white/[0.07] dark:bg-dark-900/50"
+        data-testid="plaza-currency"
+      >
+        <div class="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5">
+          <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <span v-if="priceDisplay" class="font-medium text-gray-700 dark:text-dark-200">
+              {{ t('modelPlaza.currency.customerLabel', { currency: priceDisplay.settings.customer_currency }) }}
+            </span>
+            <span v-if="priceDisplay" class="font-mono text-[11px] text-gray-500 dark:text-dark-400">
+              {{ t('modelPlaza.currency.reference', { rate: exchangeRateLabel }) }}
+            </span>
+            <span v-else class="text-gray-500 dark:text-dark-400">
+              {{ t('modelPlaza.currency.unavailable') }}
+            </span>
+          </div>
+
+          <p v-if="!isAuthenticated" class="inline-flex items-center gap-1 text-gray-500 dark:text-dark-400">
+            <Icon name="infoCircle" size="xs" class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            {{ t('modelPlaza.anonymousHint') }}
+          </p>
+        </div>
+
+        <details v-if="priceDisplay" class="group text-gray-500 dark:text-dark-400">
+          <summary class="inline-flex cursor-pointer list-none items-center gap-1 text-[11px] font-medium text-gray-500 hover:text-gray-800 dark:text-dark-400 dark:hover:text-dark-200">
+            <span>{{ t('modelPlaza.currency.detailsToggle') }}</span>
+            <Icon name="chevronDown" size="xs" class="transition-transform group-open:rotate-180" aria-hidden="true" />
+          </summary>
+          <p class="mt-1.5 leading-5">
+            {{ t('modelPlaza.currency.explanation', { value: priceDisplay.settings.wallet_unit_value, currency: priceDisplay.settings.wallet_currency }) }}
+          </p>
+        </details>
+      </div>
+    </template>
 
     <!-- Admin Global Markdown Description -->
     <div
@@ -139,6 +182,15 @@
       class="plaza-description rounded-2xl border border-gray-200/80 bg-white px-5 py-4 text-sm dark:border-white/[0.08] dark:bg-dark-900/60"
       v-html="descriptionHtml"
     />
+
+    <!-- V2 Unauthenticated Hint -->
+    <p
+      v-if="isCatalog && !isAuthenticated"
+      class="flex items-center justify-center gap-1.5 text-xs text-gray-400 dark:text-dark-500"
+    >
+      <Icon name="infoCircle" size="xs" class="h-3.5 w-3.5" />
+      {{ t('modelPlaza.anonymousHint') }}
+    </p>
 
     <!-- Loading Skeleton Grid -->
     <div v-if="loading" class="grid gap-6 lg:grid-cols-[232px_minmax(0,1fr)]">
@@ -171,8 +223,17 @@
       {{ t('modelPlaza.loadFailed') }}
     </div>
 
-    <!-- Main Marketplace Layout -->
-    <div v-else class="grid items-start gap-6 lg:grid-cols-[232px_minmax(0,1fr)]">
+    <!-- V2 Model Comparison Catalog -->
+    <PlazaCatalog
+      v-else-if="isCatalog"
+      v-model:search="searchQuery"
+      :entries="catalog"
+      :price-display="priceDisplay"
+      :performance-enabled="response?.performance_enabled"
+    />
+
+    <!-- Main Marketplace Layout (V1 Card-First) -->
+    <div v-else data-classic class="grid items-start gap-6 lg:grid-cols-[232px_minmax(0,1fr)]">
       <!-- Left Sticky Sidebar (Desktop) -->
       <aside class="hidden space-y-5 lg:sticky lg:top-24 lg:block" :aria-label="t('modelPlaza.filters.sidebarLabel')">
         <!-- Vendors -->
@@ -562,8 +623,9 @@
       </div>
     </div>
 
-    <!-- Model Detail Drawer -->
+    <!-- Model Detail Drawer (V1) -->
     <PlazaModelDetailDrawer
+      v-if="!isCatalog"
       :model="selectedModel"
       :unit-scale="unitScale"
       @close="selectedModel = null"
@@ -574,7 +636,7 @@
 <script setup lang="ts">
 import DOMPurify from 'dompurify'
 import { marked } from 'marked'
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { ModelPlazaResponse } from '@/api/modelPlaza'
 import PlatformIcon from '@/components/common/PlatformIcon.vue'
@@ -600,13 +662,18 @@ import {
   type AggregatedPlazaModel,
   type PlazaTokenUnitScale
 } from '@/utils/plazaPricingSummary'
+import type { ModelPlazaMode } from '@/types'
+import { buildCatalog } from './plazaCatalog'
 import PlazaGroupSection from './PlazaGroupSection.vue'
 import PlazaModelCard from './PlazaModelCard.vue'
 import PlazaModelDetailDrawer from './PlazaModelDetailDrawer.vue'
 
+const PlazaCatalog = defineAsyncComponent(() => import('./PlazaCatalog.vue'))
+
 type SortOption = 'featured' | 'price_asc' | 'price_desc' | 'name'
 
 const props = defineProps<{
+  mode?: ModelPlazaMode
   response: ModelPlazaResponse | null
   loading: boolean
   error?: boolean
@@ -642,6 +709,17 @@ const priceDisplay = computed<PlazaPriceDisplay | undefined>(() => {
   const settings = props.response?.currency
   if (!hasPlazaCurrencyRates(usdToCny, settings)) return undefined
   return { usdToCny: usdToCny!, settings: settings! }
+})
+const isCatalog = computed(() => props.mode === 'v2')
+const populatedGroupCount = computed(() => props.response?.groups.filter(g => g.models.length).length ?? 0)
+const catalog = computed(() => buildCatalog(props.response?.groups ?? []))
+
+const currencyExplanation = computed(() => {
+  const settings = priceDisplay.value?.settings
+  if (!settings) return t(isCatalog.value ? 'modelPlaza.catalog.unavailable' : 'modelPlaza.currency.unavailable')
+  return t(isCatalog.value ? 'modelPlaza.catalog.explanation' : 'modelPlaza.currency.explanation', {
+    value: settings.wallet_unit_value, currency: settings.wallet_currency
+  })
 })
 
 const exchangeRateLabel = computed(() =>
@@ -999,6 +1077,22 @@ onBeforeUnmount(() => {
 
 .plaza-mobile-scroller > * {
   scroll-snap-align: start;
+}
+
+.catalog-header {
+  position: relative;
+  isolation: isolate;
+}
+
+.catalog-header::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  inset: -1.5rem 0 -6rem;
+  mask-image: radial-gradient(ellipse closest-side, black 60%, transparent);
+  pointer-events: none;
+  background: radial-gradient(ellipse at 34% 32%, rgb(96 165 250 / 15%), transparent 48%),
+              radial-gradient(ellipse at 67% 30%, rgb(45 212 191 / 15%), transparent 44%);
 }
 
 .plaza-description {

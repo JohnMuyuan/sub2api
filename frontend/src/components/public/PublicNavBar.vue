@@ -68,6 +68,16 @@
               {{ t('nav.modelPlaza') }}
             </RouterLink>
           </li>
+          <li v-if="showPublicTransitEntry">
+            <RouterLink
+              to="/public/transit"
+              class="pub-nav-link"
+              :aria-current="activePath === '/public/transit' ? 'page' : undefined"
+              @click="closeMenu"
+            >
+              {{ t('publicTransit.nav') }}
+            </RouterLink>
+          </li>
           <li v-if="showStatusMonitorEntry">
             <RouterLink
               to="/monitor"
@@ -216,6 +226,10 @@ const modelPlazaEnabled = computed(() => isFeatureFlagEnabled(FeatureFlags.model
 const modelPlazaRequiresAuth = computed(() => settings.value?.model_plaza_require_auth === true)
 const showModelPlazaEntry = computed(
   () => modelPlazaEnabled.value && (isAuthenticated.value || !modelPlazaRequiresAuth.value)
+)
+
+const showPublicTransitEntry = computed(
+  () => settings.value?.public_transit_page_enabled === true
 )
 
 const showStatusMonitorEntry = computed(

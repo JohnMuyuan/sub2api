@@ -3,6 +3,7 @@
     class="plaza-model-card"
     :style="{ '--card-accent': platformAccentColor(entry.platform) }"
     data-testid="plaza-model-card"
+    :data-model-name="entry.name"
   >
     <!-- Header region -->
     <header class="pmc-header">
