@@ -309,3 +309,39 @@ func TestCollectorExtractsVideoURLsRedirectAndPresetPrompt(t *testing.T) {
 	require.Equal(t, "video/mp4", extracted[0].MimeType)
 	require.Equal(t, "https://media.example.com/v/demo.mp4?exp=123", extracted[0].RemoteURL)
 }
+
+func TestSSEFastPathMatchesFullDecode(t *testing.T) {
+	stream := "data: {\"type\":\"response.created\",\"response\":{\"id\":\"r1\",\"api_key\":\"hidden\"}}\n\n" +
+		"data: {\"type\":\"response.output_text.delta\",\"delta\":\"你\\n\"}\n\n" +
+		"data: {\"type\":\"response.function_call_arguments.delta\",\"delta\":\"ignored\"}\n\n" +
+		"data: {\"type\":\"response.output_text.delta\",\"delta\":\"好\"}\r\n\r\ndata: [DONE]\n\n"
+	for _, size := range []int{1, 7, len(stream)} {
+		acc := newSSEAccumulator()
+		for rest := []byte(stream); len(rest) > 0; {
+			n := min(size, len(rest))
+			acc.Write(rest[:n])
+			rest = rest[n:]
+		}
+		out, text, media := acc.summarize(true)
+		if text != "你\n好" || out["event_count"] != 4 || len(media) != 0 {
+			t.Fatalf("chunk %d: text=%q out=%v", size, text, out)
+		}
+		first, _ := out["final_event"].(map[string]any)
+		response, _ := first["response"].(map[string]any)
+		if first["type"] != "response.created" || response["api_key"] != "[redacted]" {
+			t.Fatalf("chunk %d: first event not kept and sanitized: %v", size, first)
+		}
+	}
+}
+
+func TestSSEFastPathKeepsUsageAndErrors(t *testing.T) {
+	acc := newSSEAccumulator()
+	acc.Write([]byte("data: {\"model\":\"m\",\"usage\":null,\"choices\":[{\"delta\":{\"content\":\"a\"}},{\"delta\":{\"content\":null}}]}\n" +
+		"data: {\"choices\":[{\"delta\":{\"content\":\"b\"}}],\"usage\":{\"total_tokens\":3}}\n" +
+		"data: {\"error\":{\"message\":\"late\"}}\n"))
+	out, text, _ := acc.summarize(true)
+	usage, _ := out["usage"].(map[string]any)
+	if text != "ab" || out["model"] != "m" || usage["total_tokens"] != float64(3) || out["error"] == nil {
+		t.Fatalf("unexpected summary text=%q out=%v", text, out)
+	}
+}

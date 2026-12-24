@@ -85,3 +85,33 @@ func TestHTTPUpstreamAccountTimezoneReachesWire(t *testing.T) {
 	_ = resp.Body.Close()
 	require.Contains(t, <-received, "Asia/Taipei")
 }
+
+type countingTimezoneAccountReader struct {
+	timezoneAccountReader
+	reads int
+}
+
+func (r *countingTimezoneAccountReader) GetByID(ctx context.Context, id int64) (*service.Account, error) {
+	r.reads++
+	return r.timezoneAccountReader.GetByID(ctx, id)
+}
+
+func TestBindAccountTimezoneCachesOnlyTheSetting(t *testing.T) {
+	account := &service.Account{ID: 7, Platform: service.PlatformAnthropic, Extra: map[string]any{"request_timezone": "Asia/Taipei", "other": 1}, Credentials: map[string]any{"access_token": "secret"}}
+	reader := &countingTimezoneAccountReader{timezoneAccountReader: timezoneAccountReader{account: account}}
+	lookup := newAccountTimezoneLookup(nil, reader, nil)
+	upstream := &httpUpstreamService{accountTimezones: lookup}
+	for range 3 {
+		req, err := http.NewRequest(http.MethodPost, "http://api.vendor.test", strings.NewReader(`{}`))
+		require.NoError(t, err)
+		req.Header.Set("Content-Type", "application/json")
+		require.NotSame(t, req, upstream.bindAccountTimezone(req, account.ID), "every request carries the setting")
+	}
+	require.Equal(t, 1, reader.reads)
+	value, ok := lookup.views.Load(account.ID)
+	require.True(t, ok)
+	cached, ok := value.(cachedAccountTimezoneView)
+	require.True(t, ok)
+	require.Empty(t, cached.account.Credentials)
+	require.Equal(t, map[string]any{"request_timezone": "Asia/Taipei"}, cached.account.Extra)
+}

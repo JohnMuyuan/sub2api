@@ -43,6 +43,19 @@ func WithAccountRequestTimezone(req *http.Request, account *Account, resolve fun
 	return req.WithContext(context.WithValue(req.Context(), accountRequestTimezoneContextKey{}, accountRequestTimezoneBinding{account, resolve}))
 }
 
+// AccountRequestTimezoneView keeps only what WithAccountRequestTimezone reads, so
+// callers can cache it without retaining credentials.
+func AccountRequestTimezoneView(account *Account) *Account {
+	if account == nil {
+		return nil
+	}
+	view := &Account{ID: account.ID, Platform: account.Platform, Type: account.Type}
+	if name := account.getExtraString(accountRequestTimezoneKey); name != "" {
+		view.Extra = map[string]any{accountRequestTimezoneKey: name}
+	}
+	return view
+}
+
 // Reuses the same bounded egress cache/prober used by Codex, without coupling
 // other providers to the Codex global switches.
 func NewAccountRequestTimezoneResolver(prober ProxyExitInfoProber) func(context.Context, string) string {

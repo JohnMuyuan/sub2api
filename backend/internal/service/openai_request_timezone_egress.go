@@ -23,11 +23,27 @@ type requestTimezoneBinding struct {
 
 type egressTimezoneEntry struct {
 	name    string
-	expires time.Time
+	expires time.Time // refresh after this
+	// staleUntil bounds serving name while refreshes fail or are pending.
+	staleUntil time.Time
 }
 
 // Cache by complete egress identity, including credentials used by rotating
 // proxies. A different account proxy, ticket exit or fallback gets a new key.
+//
+// Only the first request of an egress waits for the probe. Once a result exists,
+// an expired entry is served while one background probe refreshes it, because a
+// probe through a slow proxy would otherwise add up to egressTimezoneProbeTimeout
+// to the first token of a live request every time the entry expires.
+const (
+	egressTimezoneProbeTimeout = 3 * time.Second
+	egressTimezoneTTL          = time.Minute
+	egressTimezoneFailureTTL   = 15 * time.Second
+	// egressTimezoneMaxStale bounds how long an idle egress keeps a timezone that
+	// was never reconfirmed; past it the next request waits for a fresh probe.
+	egressTimezoneMaxStale = 10 * time.Minute
+)
+
 type openAIRequestTimezoneEgress struct {
 	mu      sync.Mutex
 	entries map[[32]byte]egressTimezoneEntry
@@ -58,27 +74,34 @@ func (cache *openAIRequestTimezoneEgress) resolve(ctx context.Context, prober Pr
 		return ""
 	}
 	key := sha256.Sum256([]byte(proxy))
-	lookup := func() (string, bool) {
+	// A failed probe has nothing worth waiting for again: keep serving "" (the
+	// request stays unchanged) until a background probe succeeds.
+	lookup := func() (entry egressTimezoneEntry, fresh, usable bool) {
 		cache.mu.Lock()
 		defer cache.mu.Unlock()
 		entry, ok := cache.entries[key]
-		return entry.name, ok && time.Now().Before(entry.expires)
+		now := time.Now()
+		return entry, ok && now.Before(entry.expires), ok && (entry.name == "" || now.Before(entry.staleUntil))
 	}
-	if name, ok := lookup(); ok {
-		return name
+	cached, fresh, usable := lookup()
+	if fresh {
+		return cached.name
 	}
 	result := cache.flight.DoChan(string(key[:]), func() (any, error) {
-		if name, ok := lookup(); ok {
-			return name, nil
+		previous, fresh, previousUsable := lookup()
+		if fresh {
+			return previous.name, nil
 		}
-		probeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+		probeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), egressTimezoneProbeTimeout)
 		defer cancel()
 		info, _, err := prober.ProbeProxy(probeCtx, proxy)
-		name := ""
-		ttl := 15 * time.Second
+		now := time.Now()
+		next := egressTimezoneEntry{expires: now.Add(egressTimezoneFailureTTL)}
 		if err == nil && info != nil && net.ParseIP(info.IP) != nil && isAllowedOpenAIRequestTimezone(info.Timezone) {
-			name = info.Timezone
-			ttl = time.Minute
+			next = egressTimezoneEntry{name: info.Timezone, expires: now.Add(egressTimezoneTTL), staleUntil: now.Add(egressTimezoneTTL + egressTimezoneMaxStale)}
+		} else if previousUsable && previous.name != "" {
+			// One failed refresh does not disprove the last confirmed timezone.
+			next.name, next.staleUntil = previous.name, previous.staleUntil
 		}
 		cache.mu.Lock()
 		if cache.entries == nil {
@@ -98,10 +121,13 @@ func (cache *openAIRequestTimezoneEgress) resolve(ctx context.Context, prober Pr
 				}
 			}
 		}
-		cache.entries[key] = egressTimezoneEntry{name, time.Now().Add(ttl)}
+		cache.entries[key] = next
 		cache.mu.Unlock()
-		return name, nil
+		return next.name, nil
 	})
+	if usable {
+		return cached.name
+	}
 	select {
 	case <-ctx.Done():
 		return ""

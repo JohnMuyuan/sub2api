@@ -18,6 +18,8 @@ import (
 	"sync/atomic"
 	"time"
 	"unicode/utf8"
+
+	"github.com/tidwall/gjson"
 )
 
 const (
@@ -204,21 +206,21 @@ type Collector struct {
 	inboundDecodedSet       bool
 	inboundStructured       any
 	presetPrompt            string
-	presetRespText    string
-	presetMedia       []MediaAsset
+	presetRespText          string
+	presetMedia             []MediaAsset
 
-	attemptCount     int
-	upstreamURL      string
-	upstreamMethod   string
-	upstreamReqCT    string
-	upstreamReqBuf   *boundedCaptureBuf
-	upstreamStatus   int
-	upstreamRespCT   string
-	upstreamRespHdr  map[string]string
-	upstreamRespBuf  *boundedCaptureBuf
-	upstreamSSE      *sseAccumulator
-	upstreamErr      string
-	recorded         bool
+	attemptCount    int
+	upstreamURL     string
+	upstreamMethod  string
+	upstreamReqCT   string
+	upstreamReqBuf  *boundedCaptureBuf
+	upstreamStatus  int
+	upstreamRespCT  string
+	upstreamRespHdr map[string]string
+	upstreamRespBuf *boundedCaptureBuf
+	upstreamSSE     *sseAccumulator
+	upstreamErr     string
+	recorded        bool
 }
 
 // NewCollector allocates an empty per-request trace Collector.
@@ -762,9 +764,12 @@ type sseAccumulator struct {
 	textBuf       strings.Builder
 	model         string
 	usage         any
-	finalEvent    any
-	errorEvent    any
-	media         []MediaAsset
+	// firstRaw keeps the first event undecoded; it is the summary only when no
+	// later event qualifies, so sanitizing it waits for the trace worker.
+	firstRaw   []byte
+	finalEvent any
+	errorEvent any
+	media      []MediaAsset
 }
 
 func newSSEAccumulator() *sseAccumulator {
@@ -777,7 +782,7 @@ func (a *sseAccumulator) EstimatedBytes() int64 {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	total := int64(a.lineBuf.Len() + a.textBuf.Len())
+	total := int64(a.lineBuf.Len() + a.textBuf.Len() + len(a.firstRaw))
 	for _, m := range a.media {
 		total += int64(len(m.Data))
 	}
@@ -819,12 +824,12 @@ func (a *sseAccumulator) Write(p []byte) {
 			a.appendLineFragmentLocked(p)
 			return
 		}
-		a.appendLineFragmentLocked(p[:idx])
-		oversized := a.oversizedLine
-		line := strings.TrimSpace(a.lineBuf.String())
-		a.resetLineBufLocked()
-		if !oversized {
-			a.consumeLineLocked(line)
+		if a.lineBuf.Len() == 0 && !a.oversizedLine && idx <= maxImageJSONCaptureBytes {
+			// The whole line is in p: parse it in place.
+			a.consumeLineLocked(p[:idx])
+		} else {
+			a.appendLineFragmentLocked(p[:idx])
+			a.finishBufferedLineLocked()
 		}
 		p = p[idx+1:]
 	}
@@ -834,26 +839,74 @@ func (a *sseAccumulator) Flush() {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.lineBuf.Len() > 0 {
-		oversized := a.oversizedLine
-		line := strings.TrimSpace(a.lineBuf.String())
-		a.resetLineBufLocked()
-		if !oversized {
-			a.consumeLineLocked(line)
-		}
+		a.finishBufferedLineLocked()
 	}
 }
 
-func (a *sseAccumulator) consumeLineLocked(line string) {
-	if !strings.HasPrefix(line, "data:") {
+func (a *sseAccumulator) finishBufferedLineLocked() {
+	if !a.oversizedLine {
+		a.consumeLineLocked(a.lineBuf.Bytes())
+	}
+	a.resetLineBufLocked()
+}
+
+// consumeStreamingEventLocked handles the events that make up almost all of a
+// stream without decoding them. It runs inside the relay's read path, so work
+// here delays the client's first token and every token after it. It returns
+// false for events that need the full decode.
+func (a *sseAccumulator) consumeStreamingEventLocked(payload []byte) bool {
+	text := ""
+	switch eventType := gjson.GetBytes(payload, "type").String(); {
+	case eventType == "response.output_text.delta":
+		text = gjson.GetBytes(payload, "delta").String()
+	case eventType == "content_block_delta":
+		text = gjson.GetBytes(payload, "delta.text").String()
+	case eventType == "response.created", eventType == "response.in_progress",
+		eventType == "content_block_start", eventType == "content_block_stop", eventType == "ping",
+		strings.HasPrefix(eventType, "response.") && strings.HasSuffix(eventType, ".delta"):
+	case eventType == "":
+		// Chat Completions chunk. Usage, error and media chunks take the slow path.
+		if !gjson.GetBytes(payload, "choices").IsArray() {
+			return false
+		}
+		for _, key := range [...]string{"usage", "error", "b64_json", "result", "candidates"} {
+			if value := gjson.GetBytes(payload, key); value.Exists() && value.Type != gjson.Null {
+				return false
+			}
+		}
+		for _, content := range gjson.GetBytes(payload, "choices.#.delta.content").Array() {
+			if content.Type == gjson.String {
+				a.appendTextLocked(content.String())
+			}
+		}
+	default:
+		return false
+	}
+	if a.model == "" {
+		a.model = gjson.GetBytes(payload, "model").String()
+	}
+	a.appendTextLocked(text)
+	if a.finalEvent == nil && a.firstRaw == nil {
+		a.firstRaw = bytes.Clone(payload)
+	}
+	return true
+}
+
+func (a *sseAccumulator) consumeLineLocked(line []byte) {
+	payload, ok := bytes.CutPrefix(bytes.TrimSpace(line), []byte("data:"))
+	if !ok {
 		return
 	}
-	payload := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
-	if payload == "" || payload == "[DONE]" {
+	payload = bytes.TrimSpace(payload)
+	if len(payload) == 0 || string(payload) == "[DONE]" {
 		return
 	}
 	a.eventCount++
+	if a.consumeStreamingEventLocked(payload) {
+		return
+	}
 	var obj map[string]any
-	if err := json.Unmarshal([]byte(payload), &obj); err != nil {
+	if err := json.Unmarshal(payload, &obj); err != nil {
 		return
 	}
 
@@ -966,7 +1019,7 @@ func (a *sseAccumulator) consumeLineLocked(line string) {
 			sanitized := sanitizeValue(obj, &extracted, "output", 0)
 			a.appendMediaLocked(extracted)
 			a.finalEvent = sanitized
-		} else if a.finalEvent == nil || obj["usageMetadata"] != nil || obj["usage"] != nil {
+		} else if !a.hasSummaryEventLocked() || obj["usageMetadata"] != nil || obj["usage"] != nil {
 			a.finalEvent = sanitizeValue(obj, nil, "", 0)
 		}
 		return
@@ -978,12 +1031,16 @@ func (a *sseAccumulator) consumeLineLocked(line string) {
 		sanitized := sanitizeValue(obj, &extracted, "output", 0)
 		a.appendMediaLocked(extracted)
 		a.finalEvent = sanitized
-	} else if a.finalEvent == nil || obj["usage"] != nil || obj["error"] != nil {
+	} else if !a.hasSummaryEventLocked() || obj["usage"] != nil || obj["error"] != nil {
 		a.finalEvent = sanitizeValue(obj, nil, "", 0)
 		if obj["error"] != nil {
 			a.errorEvent = a.finalEvent
 		}
 	}
+}
+
+func (a *sseAccumulator) hasSummaryEventLocked() bool {
+	return a.finalEvent != nil || a.firstRaw != nil
 }
 
 func (a *sseAccumulator) appendTextLocked(delta string) {
@@ -1010,10 +1067,15 @@ func (a *sseAccumulator) summarize(keepMedia bool) (map[string]any, string, []Me
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.lineBuf.Len() > 0 {
-		line := strings.TrimSpace(a.lineBuf.String())
-		a.lineBuf.Reset()
-		a.consumeLineLocked(line)
+		a.finishBufferedLineLocked()
 	}
+	if a.finalEvent == nil && a.firstRaw != nil {
+		var first map[string]any
+		if json.Unmarshal(a.firstRaw, &first) == nil {
+			a.finalEvent = sanitizeValue(first, nil, "", 0)
+		}
+	}
+	a.firstRaw = nil
 	text := strings.TrimSpace(a.textBuf.String())
 	out := map[string]any{
 		"stream":      true,
@@ -1910,7 +1972,7 @@ func filenameLabelFromURL(rawURL string) string {
 	p := strings.TrimRight(u.Path, "/")
 	if idx := strings.LastIndexByte(p, '/'); idx >= 0 {
 		name := strings.TrimSpace(p[idx+1:])
-		if hasVideoURLExtension("https://x/" + name) && len(name) <= 48 {
+		if hasVideoURLExtension("https://x/"+name) && len(name) <= 48 {
 			return name
 		}
 	}

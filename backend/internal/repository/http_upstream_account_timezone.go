@@ -5,12 +5,25 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
 
+// accountTimezoneViewTTL is how long a saved request_timezone may take to apply.
+// Without it every upstream send fetches and decodes the full account snapshot
+// (credentials included) before the request leaves, even with the feature unused.
+const accountTimezoneViewTTL = 10 * time.Second
+
+type cachedAccountTimezoneView struct {
+	account *service.Account
+	expires time.Time
+}
+
 type accountTimezoneLookup struct {
+	views    sync.Map // account ID -> cachedAccountTimezoneView
 	cache    service.SchedulerCache
 	accounts service.AccountRepository
 	resolve  func(context.Context, string) string
@@ -28,7 +41,7 @@ func ProvideHTTPUpstreamWithAccountTimezone(cfg *config.Config, settings *servic
 }
 
 func newAccountTimezoneLookup(cache service.SchedulerCache, accounts service.AccountRepository, prober service.ProxyExitInfoProber) *accountTimezoneLookup {
-	return &accountTimezoneLookup{cache, accounts, service.NewAccountRequestTimezoneResolver(prober)}
+	return &accountTimezoneLookup{cache: cache, accounts: accounts, resolve: service.NewAccountRequestTimezoneResolver(prober)}
 }
 
 func headerValueCI(h http.Header, name string) string {
@@ -51,6 +64,11 @@ func (s *httpUpstreamService) bindAccountTimezone(req *http.Request, accountID i
 		return req
 	}
 	lookup := s.accountTimezones
+	if value, ok := lookup.views.Load(accountID); ok {
+		if view, ok := value.(cachedAccountTimezoneView); ok && time.Now().Before(view.expires) {
+			return service.WithAccountRequestTimezone(req, view.account, lookup.resolve)
+		}
+	}
 	var account *service.Account
 	if lookup.cache != nil {
 		account, _ = lookup.cache.GetAccount(req.Context(), accountID)
@@ -63,5 +81,10 @@ func (s *httpUpstreamService) bindAccountTimezone(req *http.Request, accountID i
 			return req
 		}
 	}
-	return service.WithAccountRequestTimezone(req, account, lookup.resolve)
+	if account == nil {
+		return req
+	}
+	view := service.AccountRequestTimezoneView(account)
+	lookup.views.Store(accountID, cachedAccountTimezoneView{account: view, expires: time.Now().Add(accountTimezoneViewTTL)})
+	return service.WithAccountRequestTimezone(req, view, lookup.resolve)
 }

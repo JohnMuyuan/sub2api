@@ -33,6 +33,12 @@ func (p *egressTimezoneProber) ProbeProxy(ctx context.Context, proxy string) (*P
 	p.mu.Unlock()
 	return p.probe(ctx, proxy)
 }
+func (p *egressTimezoneProber) callCount() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return len(p.calls)
+}
+
 func timezoneAutoService(enabled, auto bool, probe *egressTimezoneProber) *OpenAIGatewayService {
 	return &OpenAIGatewayService{requestTimezoneProber: probe, settingService: NewSettingService(&codexTicketLifecycleSettings{get: func(_ context.Context, key string) (string, error) {
 		if key == SettingKeyOpenAIRequestTimezoneEnabled && enabled || key == SettingKeyOpenAIRequestTimezoneAuto && auto {
@@ -192,10 +198,50 @@ func TestRequestTimezoneEgressCacheExpiryAndValidation(t *testing.T) {
 		require.Equal(t, name, svc.egressRequestTimezone(context.Background(), "proxy"))
 		require.Len(t, probe.calls, 1)
 		svc.requestTimezoneEgress.mu.Lock()
-		svc.requestTimezoneEgress.entries[sha256.Sum256([]byte("proxy"))] = egressTimezoneEntry{name, time.Now().Add(-time.Second)}
+		svc.requestTimezoneEgress.entries[sha256.Sum256([]byte("proxy"))] = egressTimezoneEntry{name: name, expires: time.Now().Add(-time.Second), staleUntil: time.Now().Add(-time.Second)}
 		svc.requestTimezoneEgress.mu.Unlock()
 		svc.egressRequestTimezone(context.Background(), "proxy")
-		require.Len(t, probe.calls, 2)
+		require.Eventually(t, func() bool { return probe.callCount() == 2 }, time.Second, time.Millisecond)
+	}
+}
+
+// An expired entry must not make a live request wait for the next probe.
+func TestRequestTimezoneEgressServesStaleWhileRefreshing(t *testing.T) {
+	const proxy = "proxy"
+	key := sha256.Sum256([]byte(proxy))
+	for _, tc := range []struct {
+		name, cached, probed, after string
+	}{
+		{"refreshed", "Asia/Tokyo", "Asia/Seoul", "Asia/Seoul"},
+		{"failed refresh keeps last confirmed", "Asia/Tokyo", "", "Asia/Tokyo"},
+		{"recovers from earlier failure", "", "Asia/Seoul", "Asia/Seoul"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			release := make(chan struct{})
+			probe := &egressTimezoneProber{probe: func(context.Context, string) (*ProxyExitInfo, int64, error) {
+				<-release
+				if tc.probed == "" {
+					return nil, 0, errors.New("offline")
+				}
+				return &ProxyExitInfo{IP: "203.0.113.10", Timezone: tc.probed}, 0, nil
+			}}
+			svc := timezoneAutoService(true, true, probe)
+			svc.requestTimezoneEgress.entries = map[[32]byte]egressTimezoneEntry{
+				key: {name: tc.cached, expires: time.Now().Add(-time.Second), staleUntil: time.Now().Add(time.Minute)},
+			}
+			// The probe is still blocked, so returning at all proves nobody waited.
+			for range 3 {
+				require.Equal(t, tc.cached, svc.egressRequestTimezone(context.Background(), proxy))
+			}
+			close(release)
+			require.Eventually(t, func() bool {
+				svc.requestTimezoneEgress.mu.Lock()
+				defer svc.requestTimezoneEgress.mu.Unlock()
+				return time.Now().Before(svc.requestTimezoneEgress.entries[key].expires)
+			}, time.Second, time.Millisecond)
+			require.Equal(t, tc.after, svc.egressRequestTimezone(context.Background(), proxy))
+			require.Equal(t, 1, probe.callCount(), "a failed refresh must back off")
+		})
 	}
 }
 func TestRequestTimezoneEgressConcurrentCancellation(t *testing.T) {
