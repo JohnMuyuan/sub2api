@@ -138,11 +138,6 @@ export interface ImageStudioCatalog {
   }
 }
 
-export interface ImageStudioUploadInput {
-  label: string
-  data_url: string
-}
-
 export interface ImageStudioGenerateRequest {
   session_id?: number
   media_type?: 'image' | 'video'
@@ -157,8 +152,14 @@ export interface ImageStudioGenerateRequest {
   input_fidelity?: 'auto' | 'low' | 'high'
   count: number
   multi_turn: boolean
-  reference_asset_keys?: string[]
-  reference_uploads?: ImageStudioUploadInput[]
+  /** Ordered: the first entry is "image 1" to the model. */
+  references?: ImageStudioReferenceInput[]
+}
+
+export interface ImageStudioReferenceInput {
+  asset_key?: string
+  label?: string
+  data_url?: string
 }
 
 export interface ImageStudioGenerateResponse {

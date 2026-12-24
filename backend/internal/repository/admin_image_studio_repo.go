@@ -350,6 +350,8 @@ func (r *adminImageStudioRepository) UpdateTurn(ctx context.Context, turn *servi
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	// During a rolling restart the new worker marks this turn failed while the
+	// draining worker is still generating it; the real result replaces that.
 	const updateSQL = `
 		UPDATE admin_image_studio_turns
 		SET upstream_model = $2,
@@ -363,7 +365,7 @@ func (r *adminImageStudioRepository) UpdateTurn(ctx context.Context, turn *servi
 			error_message = $10,
 			latency_ms = $11,
 			output_assets = $12::jsonb
-		WHERE id = $1 AND status = 'running'
+		WHERE id = $1 AND (status = 'running' OR (status = 'failed' AND error_message = $13))
 		RETURNING
 			id, session_id, user_id, media_type, prompt, model, upstream_model,
 			route_mode, group_id, group_name, account_id, account_name, platform,
@@ -385,6 +387,7 @@ func (r *adminImageStudioRepository) UpdateTurn(ctx context.Context, turn *servi
 		turn.ErrorMessage,
 		turn.LatencyMs,
 		string(outJSON),
+		service.ImageStudioRestartReason,
 	))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil

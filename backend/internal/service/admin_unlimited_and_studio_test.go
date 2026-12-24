@@ -418,7 +418,7 @@ func TestAdminImageStudioAsyncGenerateCancelAndRecovery(t *testing.T) {
 	recovered, err := svc.GetTurn(context.Background(), staleTurn.ID)
 	require.NoError(t, err)
 	require.Equal(t, imageStudioStatusFailed, recovered.Status)
-	require.Equal(t, imageStudioRestartReason, recovered.ErrorMessage)
+	require.Equal(t, ImageStudioRestartReason, recovered.ErrorMessage)
 	require.Equal(t, 1, repo.failCalls)
 
 	close(releaseSuccess)

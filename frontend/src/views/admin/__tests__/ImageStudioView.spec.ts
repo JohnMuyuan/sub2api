@@ -261,8 +261,7 @@ describe('ImageStudioView', () => {
       aspect_ratio: '16:9',
       image_size: '2K',
       multi_turn: true,
-      reference_asset_keys: ['2026-12/preset-a1.png'],
-      reference_uploads: []
+      references: [{ asset_key: '2026-12/preset-a1.png' }]
     })
 
     const savePresetBtn = wrapper.findAll('button').find((b) => b.text().includes('存为预设'))
@@ -454,6 +453,66 @@ describe('ImageStudioView', () => {
       input_fidelity: 'high'
     })
     wrapper.unmount()
+  })
+
+  it('numbers references in selection order and submits the order shown', async () => {
+    // The first file is the slowest to read, as a large photo would be.
+    const delays: Record<string, number> = { 'big.png': 30, 'mid.png': 15, 'small.png': 0 }
+    class SlowReader {
+      result: string | null = null
+      error = null
+      onload: (() => void) | null = null
+      onerror: (() => void) | null = null
+      readAsDataURL(file: File) {
+        setTimeout(() => {
+          this.result = `data:image/png;base64,${file.name}`
+          this.onload?.()
+        }, delays[file.name])
+      }
+    }
+    vi.stubGlobal('FileReader', SlowReader)
+    vi.useFakeTimers()
+    try {
+      const i18n = createI18n({
+        legacy: false,
+        locale: 'zh',
+        messages: { zh: { ...zhCommon, admin: zhAdmin } },
+        missingWarn: false,
+        fallbackWarn: false
+      })
+      const wrapper = shallowMount(ImageStudioView, {
+        global: { plugins: [i18n], renderStubDefaultSlot: true }
+      })
+      await flushPromises()
+
+      const files = Object.keys(delays).map((name) => new File(['x'], name, { type: 'image/png' }))
+      const input = wrapper.get('form input[type="file"]')
+      Object.defineProperty(input.element, 'files', { value: files, configurable: true })
+      await input.trigger('change')
+      await vi.advanceTimersByTimeAsync(50)
+      await flushPromises()
+
+      const labels = () => wrapper.findAll('[data-testid="ref-number"]').map((n) => n.element.parentElement!.textContent!.replace(/\s+/g, ' ').trim())
+      expect(labels()).toEqual(['图一big.png', '图二mid.png', '图三small.png'])
+
+      await wrapper.findAll('[data-testid="ref-move-earlier"]')[2].trigger('click')
+      await wrapper.findAll('button').find((b) => b.attributes('title') === '女主设定图')!.trigger('click')
+      expect(labels()).toEqual(['图一big.png', '图二small.png', '图三mid.png', '图四女主设定图'])
+
+      vi.mocked(imageStudioAPI.generate).mockRejectedValueOnce(new Error('stop here'))
+      await wrapper.get('#studioPromptInput').setValue('把图一的衣服换到图二')
+      await wrapper.get('form').trigger('submit')
+      await flushPromises()
+      expect(vi.mocked(imageStudioAPI.generate).mock.calls[0][0].references).toEqual([
+        { label: 'big.png', data_url: 'data:image/png;base64,big.png' },
+        { label: 'small.png', data_url: 'data:image/png;base64,small.png' },
+        { label: 'mid.png', data_url: 'data:image/png;base64,mid.png' },
+        { asset_key: '2026-12/preset-a1.png' }
+      ])
+      wrapper.unmount()
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 
   it('uses thumbnail URLs on cards and original URL in lightbox', async () => {

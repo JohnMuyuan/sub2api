@@ -64,7 +64,8 @@ const (
 	imageStudioMaxFailovers     = 3
 	imageStudioCancelReason     = "generation cancelled"
 	imageStudioTimeoutReason    = "generation timed out"
-	imageStudioRestartReason    = "server restarted while generating"
+	// ImageStudioRestartReason marks turns whose process is gone; see UpdateTurn.
+	ImageStudioRestartReason = "server restarted while generating"
 )
 
 var (
@@ -225,21 +226,31 @@ type ImageStudioUploadInput struct {
 }
 
 type ImageStudioGenerateInput struct {
-	SessionID          int64                    `json:"session_id"`
-	MediaType          string                   `json:"media_type"`
-	Prompt             string                   `json:"prompt"`
-	RouteMode          string                   `json:"route_mode"`
-	GroupID            *int64                   `json:"group_id"`
-	AccountID          *int64                   `json:"account_id"`
-	Model              string                   `json:"model"`
-	AspectRatio        string                   `json:"aspect_ratio"`
-	ImageSize          string                   `json:"image_size"`
-	Duration           int                      `json:"duration"`
-	InputFidelity      string                   `json:"input_fidelity"`
-	Count              int                      `json:"count"`
-	MultiTurn          bool                     `json:"multi_turn"`
-	ReferenceAssetKeys []string                 `json:"reference_asset_keys"`
-	ReferenceUploads   []ImageStudioUploadInput `json:"reference_uploads"`
+	SessionID     int64  `json:"session_id"`
+	MediaType     string `json:"media_type"`
+	Prompt        string `json:"prompt"`
+	RouteMode     string `json:"route_mode"`
+	GroupID       *int64 `json:"group_id"`
+	AccountID     *int64 `json:"account_id"`
+	Model         string `json:"model"`
+	AspectRatio   string `json:"aspect_ratio"`
+	ImageSize     string `json:"image_size"`
+	Duration      int    `json:"duration"`
+	InputFidelity string `json:"input_fidelity"`
+	Count         int    `json:"count"`
+	MultiTurn     bool   `json:"multi_turn"`
+	// References is the ordered list: its first entry is "image 1". When set, the
+	// two unordered legacy lists below are ignored.
+	References         []ImageStudioReferenceInput `json:"references"`
+	ReferenceAssetKeys []string                    `json:"reference_asset_keys"`
+	ReferenceUploads   []ImageStudioUploadInput    `json:"reference_uploads"`
+}
+
+// ImageStudioReferenceInput is either a stored asset or an uploaded data URL.
+type ImageStudioReferenceInput struct {
+	AssetKey string `json:"asset_key"`
+	Label    string `json:"label"`
+	DataURL  string `json:"data_url"`
 }
 
 type ImageStudioGenerateResult struct {
@@ -859,9 +870,9 @@ func (s *AdminImageStudioService) recoverStaleRunningTurns() {
 	defer cancel()
 	var err error
 	if scoped, ok := s.repo.(studioRunningTurnsBeforeFailer); ok && !s.bootTime.IsZero() {
-		err = scoped.FailRunningTurnsBefore(ctx, imageStudioRestartReason, s.bootTime)
+		err = scoped.FailRunningTurnsBefore(ctx, ImageStudioRestartReason, s.bootTime)
 	} else {
-		err = s.repo.FailRunningTurns(ctx, imageStudioRestartReason)
+		err = s.repo.FailRunningTurns(ctx, ImageStudioRestartReason)
 	}
 	if err != nil {
 		logger.LegacyPrintf("service.admin_image_studio", "recover running turns failed: %v", err)
@@ -883,6 +894,26 @@ func (s *AdminImageStudioService) unregisterActiveTask(turnID int64) {
 	s.activeMu.Lock()
 	defer s.activeMu.Unlock()
 	delete(s.activeTasks, turnID)
+}
+
+// WaitActiveTasks blocks until every generation this process started has been
+// saved, so a draining worker does not discard results that are already billed.
+func (s *AdminImageStudioService) WaitActiveTasks(ctx context.Context) error {
+	ticker := time.NewTicker(200 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		s.activeMu.Lock()
+		active := len(s.activeTasks)
+		s.activeMu.Unlock()
+		if active == 0 {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("%d media generation tasks still running: %w", active, ctx.Err())
+		case <-ticker.C:
+		}
+	}
 }
 
 func (s *AdminImageStudioService) cancelActiveTurn(turnID int64) {
@@ -1338,7 +1369,7 @@ func (s *AdminImageStudioService) Generate(ctx context.Context, userID int64, in
 		candidates = list
 	}
 
-	if len(in.ReferenceAssetKeys)+len(in.ReferenceUploads) > imageStudioMaxRefs {
+	if len(in.orderedReferences()) > imageStudioMaxRefs {
 		return nil, infraerrors.BadRequest("TOO_MANY_REFERENCES", fmt.Sprintf("at most %d reference images are supported", imageStudioMaxRefs))
 	}
 
@@ -1683,109 +1714,155 @@ func (s *AdminImageStudioService) runTurnAsync(
 	s.recordStudioUsageBestEffort(userID, selectedGroup, usedAccount, updated, traceCollector)
 }
 
+// orderedReferences returns the reference images in the order the user numbered
+// them. Older clients send library keys and uploads separately, which only
+// defines an order within each list, so keys keep coming first for them.
+func (in ImageStudioGenerateInput) orderedReferences() []ImageStudioReferenceInput {
+	source := in.References
+	if len(source) == 0 {
+		for _, key := range in.ReferenceAssetKeys {
+			source = append(source, ImageStudioReferenceInput{AssetKey: key})
+		}
+		for _, up := range in.ReferenceUploads {
+			source = append(source, ImageStudioReferenceInput{Label: up.Label, DataURL: up.DataURL})
+		}
+	}
+	out := make([]ImageStudioReferenceInput, 0, len(source))
+	for _, ref := range source {
+		ref.AssetKey = strings.TrimSpace(ref.AssetKey)
+		if ref.AssetKey != "" || strings.TrimSpace(ref.DataURL) != "" {
+			out = append(out, ref)
+		}
+	}
+	return out
+}
+
+func studioAssetFromPreset(preset *ImageStudioPreset) ImageStudioAsset {
+	return ImageStudioAsset{
+		AssetID:   preset.AssetID,
+		MimeType:  preset.MimeType,
+		Label:     preset.Name,
+		SizeBytes: preset.SizeBytes,
+		LocalKey:  preset.LocalKey,
+		RemoteURL: preset.RemoteURL,
+	}
+}
+
+func (s *AdminImageStudioService) loadReferenceAsset(ctx context.Context, priorTurns []*ImageStudioTurn, key string) (studioBinaryRef, error) {
+	_, key, err := s.resolveSafeLocalPathWithKey(key)
+	if err != nil {
+		return studioBinaryRef{}, infraerrors.BadRequest("INVALID_REFERENCE_ASSET", "invalid reference image asset")
+	}
+	asset := ImageStudioAsset{LocalKey: key, Label: "历史参考图"}
+	matched := false
+	for _, pt := range priorTurns {
+		for _, assets := range [][]ImageStudioAsset{pt.OutputAssets, pt.ReferenceAssets} {
+			for _, a := range assets {
+				if a.LocalKey == key {
+					asset = a
+					matched = true
+					break
+				}
+			}
+		}
+	}
+	if !matched && s.repo != nil {
+		if preset, err := s.repo.FindPresetByLocalKey(ctx, key); err == nil && preset != nil {
+			asset = studioAssetFromPreset(preset)
+		}
+	}
+	data, mimeType, err := s.readAssetBytes(asset)
+	if err != nil {
+		return studioBinaryRef{}, infraerrors.BadRequest("INVALID_REFERENCE_ASSET", "failed to load reference image")
+	}
+	asset.MimeType = mimeType
+	return studioBinaryRef{Asset: asset, MimeType: mimeType, Data: data}, nil
+}
+
+func decodeReferenceUpload(input ImageStudioReferenceInput, number int) (studioBinaryRef, error) {
+	data, mimeType, err := decodeStudioDataURL(input.DataURL)
+	if err != nil {
+		return studioBinaryRef{}, infraerrors.BadRequest("INVALID_REFERENCE_UPLOAD", err.Error())
+	}
+	if len(data) > imageStudioMaxRefBytes {
+		return studioBinaryRef{}, infraerrors.BadRequest("REFERENCE_TOO_LARGE", "reference image exceeds 20MB limit")
+	}
+	label := strings.TrimSpace(input.Label)
+	if label == "" {
+		label = fmt.Sprintf("参考图 %d", number)
+	}
+	return studioBinaryRef{Asset: ImageStudioAsset{Label: label}, MimeType: mimeType, Data: data}, nil
+}
+
+// studioReferenceName names a reference by position, covering the ways prompts
+// refer to it: "Image 1", "图1" and "图一".
+func studioReferenceName(number int) string {
+	digits := []rune("一二三四五六七八九十")
+	name := fmt.Sprintf("Image %d (图%d", number, number)
+	switch {
+	case number >= 1 && number <= 10:
+		name += "/图" + string(digits[number-1])
+	case number > 10 && number < 20:
+		name += "/图十" + string(digits[number-11])
+	}
+	return name + ")"
+}
+
+// studioReferenceLegend spells out the numbering for upstreams that take the
+// images as an unlabeled list. A single image needs no number.
+func studioReferenceLegend(refs []studioBinaryRef) string {
+	if len(refs) < 2 {
+		return ""
+	}
+	names := make([]string, len(refs))
+	for i := range refs {
+		names[i] = studioReferenceName(i + 1)
+	}
+	return "The attached reference images are numbered in upload order: " + strings.Join(names, ", ") + ".\n"
+}
+
 func (s *AdminImageStudioService) prepareReferenceImages(
 	ctx context.Context,
 	priorTurns []*ImageStudioTurn,
 	in ImageStudioGenerateInput,
 ) ([]studioBinaryRef, []ImageStudioAsset, error) {
-	var refs []studioBinaryRef
+	inputs := in.orderedReferences()
+	refs := make([]studioBinaryRef, len(inputs))
+	// Validate everything before writing any upload to disk.
+	for i, input := range inputs {
+		var err error
+		if input.AssetKey != "" {
+			refs[i], err = s.loadReferenceAsset(ctx, priorTurns, input.AssetKey)
+		} else {
+			refs[i], err = decodeReferenceUpload(input, i+1)
+		}
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+
 	var newlySaved []ImageStudioAsset
-
-	for _, key := range in.ReferenceAssetKeys {
-		key = strings.TrimSpace(key)
-		if key == "" {
+	for i, input := range inputs {
+		if input.AssetKey != "" {
 			continue
 		}
-		_, canonicalKey, pathErr := s.resolveSafeLocalPathWithKey(key)
-		if pathErr != nil {
-			return nil, nil, infraerrors.BadRequest("INVALID_REFERENCE_ASSET", "invalid reference image asset")
-		}
-		key = canonicalKey
-		asset := ImageStudioAsset{LocalKey: key, Label: "历史参考图"}
-		matched := false
-		for _, pt := range priorTurns {
-			for _, a := range pt.OutputAssets {
-				if a.LocalKey == key {
-					asset = a
-					matched = true
-					break
-				}
-			}
-			for _, a := range pt.ReferenceAssets {
-				if a.LocalKey == key {
-					asset = a
-					matched = true
-					break
-				}
-			}
-		}
-		if !matched && s.repo != nil {
-			if preset, err := s.repo.FindPresetByLocalKey(ctx, key); err == nil && preset != nil {
-				asset = ImageStudioAsset{
-					AssetID:   preset.AssetID,
-					MimeType:  preset.MimeType,
-					Label:     preset.Name,
-					SizeBytes: preset.SizeBytes,
-					LocalKey:  preset.LocalKey,
-					RemoteURL: preset.RemoteURL,
-				}
-			}
-		}
-		data, mimeType, err := s.readAssetBytes(asset)
-		if err != nil {
-			return nil, nil, infraerrors.BadRequest("INVALID_REFERENCE_ASSET", "failed to load reference image")
-		}
-		asset.MimeType = mimeType
-		refs = append(refs, studioBinaryRef{Asset: asset, MimeType: mimeType, Data: data})
-	}
-
-	type decodedUpload struct {
-		data     []byte
-		mimeType string
-		label    string
-	}
-	decodedUploads := make([]decodedUpload, 0, len(in.ReferenceUploads))
-	for idx, up := range in.ReferenceUploads {
-		if strings.TrimSpace(up.DataURL) == "" {
-			continue
-		}
-		data, mimeType, err := decodeStudioDataURL(up.DataURL)
-		if err != nil {
-			return nil, nil, infraerrors.BadRequest("INVALID_REFERENCE_UPLOAD", err.Error())
-		}
-		if len(data) > imageStudioMaxRefBytes {
-			return nil, nil, infraerrors.BadRequest("REFERENCE_TOO_LARGE", "reference image exceeds 20MB limit")
-		}
-		label := strings.TrimSpace(up.Label)
-		if label == "" {
-			label = fmt.Sprintf("参考图 %d", idx+1)
-		}
-		decodedUploads = append(decodedUploads, decodedUpload{data: data, mimeType: mimeType, label: label})
-	}
-
-	for _, up := range decodedUploads {
+		data, label := refs[i].Data, refs[i].Asset.Label
 		if s.repo != nil {
-			if preset, findErr := s.repo.FindPresetBySHA256(ctx, studioSHA256Hex(up.data)); findErr == nil && preset != nil && s.localFileExists(preset.LocalKey) {
-				reused := ImageStudioAsset{
-					AssetID:   preset.AssetID,
-					MimeType:  preset.MimeType,
-					Label:     up.label,
-					SizeBytes: preset.SizeBytes,
-					LocalKey:  preset.LocalKey,
-					RemoteURL: preset.RemoteURL,
-				}
+			if preset, findErr := s.repo.FindPresetBySHA256(ctx, studioSHA256Hex(data)); findErr == nil && preset != nil && s.localFileExists(preset.LocalKey) {
+				reused := studioAssetFromPreset(preset)
+				reused.Label = label
 				reused.URL = s.assetPublicURL(reused)
-				refs = append(refs, studioBinaryRef{Asset: reused, MimeType: reused.MimeType, Data: up.data})
+				refs[i] = studioBinaryRef{Asset: reused, MimeType: reused.MimeType, Data: data}
 				continue
 			}
 		}
-		saved, err := s.saveAsset(ctx, up.mimeType, up.label, "", up.data)
+		saved, err := s.saveAsset(ctx, refs[i].MimeType, label, "", data)
 		if err != nil {
 			s.cleanupLocalFiles(newlySaved)
 			return nil, nil, err
 		}
 		newlySaved = append(newlySaved, saved)
-		refs = append(refs, studioBinaryRef{Asset: saved, MimeType: saved.MimeType, Data: up.data})
+		refs[i] = studioBinaryRef{Asset: saved, MimeType: saved.MimeType, Data: data}
 	}
 
 	if len(refs) == 0 && in.MultiTurn && len(priorTurns) > 0 {
@@ -1968,8 +2045,11 @@ func buildStudioGeminiPayload(mappedModel, prompt, aspectRatio, imageSize string
 		})
 	}
 
-	userParts := make([]map[string]any, 0, len(refs)+1)
-	for _, r := range refs {
+	userParts := make([]map[string]any, 0, 2*len(refs)+1)
+	for i, r := range refs {
+		if len(refs) > 1 {
+			userParts = append(userParts, map[string]any{"text": studioReferenceName(i+1) + ":"})
+		}
 		userParts = append(userParts, map[string]any{
 			"inlineData": map[string]any{
 				"mimeType": r.MimeType,
@@ -2425,8 +2505,17 @@ func (s *AdminImageStudioService) generateViaGrok(
 		payload["aspect_ratio"] = aspectRatio
 	}
 	if hasSource {
-		dataURL := "data:" + refs[0].MimeType + ";base64," + base64.StdEncoding.EncodeToString(refs[0].Data)
-		payload["image"] = grokMediaImageObject(dataURL)
+		if len(refs) > grokMediaMaxEditSourceImages {
+			return nil, fmt.Errorf("当前有 %d 张参考图，Grok 改图最多支持 %d 张", len(refs), grokMediaMaxEditSourceImages)
+		}
+		images := make([]map[string]string, len(refs))
+		for i, r := range refs {
+			images[i] = grokMediaImageObject("data:" + r.MimeType + ";base64," + base64.StdEncoding.EncodeToString(r.Data))
+		}
+		payload["image"] = images[0]
+		if len(images) > 1 {
+			payload["images"] = images
+		}
 	}
 	payloadBytes, err := json.Marshal(payload)
 	if err != nil {
@@ -2857,7 +2946,13 @@ func candidateImageModelsForGroup(group *Group, bound []Account) []string {
 	return out
 }
 
+// composeStudioPromptWithHistory builds the single text prompt for upstreams
+// without separate turns: reference numbering, earlier context, then the request.
 func composeStudioPromptWithHistory(prompt string, refs []studioBinaryRef, history []studioTurnText) string {
+	return studioReferenceLegend(refs) + composeStudioHistoryPrompt(prompt, refs, history)
+}
+
+func composeStudioHistoryPrompt(prompt string, refs []studioBinaryRef, history []studioTurnText) string {
 	if len(history) == 0 {
 		return prompt
 	}

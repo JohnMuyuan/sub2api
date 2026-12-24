@@ -350,12 +350,12 @@
                 <div class="max-w-[94%] rounded-2xl rounded-br-sm border border-gray-200 bg-white px-3.5 py-2.5 shadow-sm dark:border-dark-700 dark:bg-dark-800 sm:max-w-[85%] sm:px-4 sm:py-3">
                   <div v-if="turn.reference_assets?.length" class="mb-2 flex flex-wrap gap-1.5">
                     <span
-                      v-for="refAsset in turn.reference_assets"
+                      v-for="(refAsset, refIdx) in turn.reference_assets"
                       :key="refAsset.asset_id || refAsset.local_key"
                       class="inline-flex items-center gap-1.5 rounded-lg border border-primary-200 bg-primary-50 px-2 py-1 text-xs font-medium text-primary-700 dark:border-primary-800/60 dark:bg-primary-900/20 dark:text-primary-300"
                     >
                       <img v-if="refAsset.url" :src="thumbUrlFor(refAsset.url, 'sm')" alt="" class="h-5 w-5 rounded object-cover" loading="lazy" decoding="async" />
-                      <span>{{ t('admin.imageStudio.referenceBadge', { label: refAsset.label || '#' }) }}</span>
+                      <span>{{ t('admin.imageStudio.referenceBadge', { number: refNumberName(refIdx), label: refAsset.label || '#' }) }}</span>
                     </span>
                   </div>
                   <p class="whitespace-pre-wrap text-sm leading-relaxed text-gray-900 dark:text-gray-100">{{ turn.prompt }}</p>
@@ -618,8 +618,33 @@
                   :key="refItem.id"
                   class="inline-flex items-center gap-1.5 rounded-lg border border-primary-200 bg-primary-50 py-1 pl-1.5 pr-2 text-xs font-medium text-primary-700 dark:border-primary-800/60 dark:bg-primary-900/20 dark:text-primary-300"
                 >
+                  <span data-testid="ref-number" class="shrink-0 rounded bg-primary-600 px-1.5 py-0.5 text-[11px] font-semibold text-white">{{ refNumberName(rIdx) }}</span>
                   <img :src="thumbUrlFor(refItem.previewUrl, 'sm')" alt="" class="h-6 w-6 rounded object-cover" decoding="async" />
-                  <span class="max-w-[120px] truncate">{{ refItem.label }}</span>
+                  <span class="max-w-[120px] truncate" :title="refItem.label">{{ refItem.label }}</span>
+                  <template v-if="pendingRefs.length > 1">
+                    <button
+                      type="button"
+                      data-testid="ref-move-earlier"
+                      class="rounded p-0.5 hover:bg-primary-100 disabled:opacity-30 dark:hover:bg-primary-900/40"
+                      :disabled="rIdx === 0"
+                      :title="t('admin.imageStudio.moveRefEarlier')"
+                      :aria-label="t('admin.imageStudio.moveRefEarlier')"
+                      @click="movePendingRef(rIdx, rIdx - 1)"
+                    >
+                      <Icon name="chevronLeft" size="xs" />
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="ref-move-later"
+                      class="rounded p-0.5 hover:bg-primary-100 disabled:opacity-30 dark:hover:bg-primary-900/40"
+                      :disabled="rIdx === pendingRefs.length - 1"
+                      :title="t('admin.imageStudio.moveRefLater')"
+                      :aria-label="t('admin.imageStudio.moveRefLater')"
+                      @click="movePendingRef(rIdx, rIdx + 1)"
+                    >
+                      <Icon name="chevronRight" size="xs" />
+                    </button>
+                  </template>
                   <button
                     v-if="!isPendingRefPreset(refItem)"
                     type="button"
@@ -646,6 +671,9 @@
                 >
                   {{ t('admin.imageStudio.clearRefs') }}
                 </button>
+                <p v-if="pendingRefs.length > 1" class="w-full text-[11px] text-gray-500 dark:text-dark-400">
+                  {{ t(isVideoMode ? 'admin.imageStudio.refOrderVideoHint' : 'admin.imageStudio.refOrderHint') }}
+                </p>
               </div>
 
               <label for="studioPromptInput" class="sr-only">{{ t('admin.imageStudio.promptPlaceholder') }}</label>
@@ -1283,7 +1311,7 @@
                   "
                 >
                   <Icon v-if="isPresetSelected(preset)" name="check" size="xs" />
-                  <span>{{ isPresetSelected(preset) ? t('admin.imageStudio.presets.selected') : t('admin.imageStudio.presets.select') }}</span>
+                  <span>{{ isPresetSelected(preset) ? refNumberName(presetRefIndex(preset)) : t('admin.imageStudio.presets.select') }}</span>
                 </span>
               </button>
 
@@ -2051,10 +2079,10 @@ async function handleGenerate() {
 
   const submitSeq = sessionLoadSeq
   const submittedRefIds = new Set(pendingRefs.value.map((r) => r.id))
-  const refKeys = pendingRefs.value.filter((r) => r.localKey).map((r) => r.localKey as string)
-  const refUploads = pendingRefs.value
-    .filter((r) => r.dataUrl)
-    .map((r) => ({ label: r.label, data_url: r.dataUrl as string }))
+  // One list, in display order: its positions are what "图一" / "图二" mean.
+  const references = pendingRefs.value.map((r) =>
+    r.localKey ? { asset_key: r.localKey } : { label: r.label, data_url: r.dataUrl }
+  )
 
   submitting.value = true
   try {
@@ -2071,8 +2099,7 @@ async function handleGenerate() {
       input_fidelity: isOpenAIModelSelected.value ? inputFidelity.value : undefined,
       count: imageCount.value,
       multi_turn: multiTurn.value,
-      reference_asset_keys: refKeys,
-      reference_uploads: refUploads
+      references
     })
     if (isUnmounted) return
 
@@ -2399,6 +2426,20 @@ function addAssetToPendingRefs(asset: ImageStudioAsset) {
   appStore.showSuccess(t('admin.imageStudio.messages.refAdded'))
 }
 
+const CHINESE_DIGITS = '一二三四五六七八九十'
+
+function refNumberName(index: number) {
+  const n = index + 1
+  const cn = n <= 10 ? CHINESE_DIGITS[index] : n < 20 ? `十${CHINESE_DIGITS[n - 11]}` : String(n)
+  return t('admin.imageStudio.refNumber', { n, cn })
+}
+
+function movePendingRef(from: number, to: number) {
+  if (to < 0 || to >= pendingRefs.value.length) return
+  const [item] = pendingRefs.value.splice(from, 1)
+  pendingRefs.value.splice(to, 0, item)
+}
+
 function removePendingRef(idx: number) {
   pendingRefs.value.splice(idx, 1)
 }
@@ -2430,7 +2471,11 @@ async function handleCopyPrompt(key: string, prompt: string) {
 }
 
 function isPresetSelected(preset: ImageStudioPreset) {
-  return pendingRefs.value.some((r) => r.localKey === preset.local_key)
+  return presetRefIndex(preset) >= 0
+}
+
+function presetRefIndex(preset: ImageStudioPreset) {
+  return pendingRefs.value.findIndex((r) => r.localKey === preset.local_key)
 }
 
 function isPendingRefPreset(item: PendingRefItem) {
@@ -2438,7 +2483,7 @@ function isPendingRefPreset(item: PendingRefItem) {
 }
 
 function togglePresetRef(preset: ImageStudioPreset) {
-  const existingIdx = pendingRefs.value.findIndex((r) => r.localKey === preset.local_key)
+  const existingIdx = presetRefIndex(preset)
   if (existingIdx >= 0) {
     pendingRefs.value.splice(existingIdx, 1)
     return
@@ -2683,6 +2728,19 @@ async function handleDeletePreset(preset: ImageStudioPreset) {
   }
 }
 
+function readFileAsDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(String(reader.result || ''))
+    reader.onerror = () => reject(reader.error)
+    reader.readAsDataURL(file)
+  })
+}
+
+// Files are read in parallel but appended in selection order. Appending as each
+// read finished would number small files before large ones.
+let refIngestQueue: Promise<void> = Promise.resolve()
+
 function ingestImageFiles(files: FileList | File[]) {
   Array.from(files).forEach((file) => {
     if (!file.type.startsWith('image/')) {
@@ -2697,11 +2755,15 @@ function ingestImageFiles(files: FileList | File[]) {
       appStore.showError(t('admin.imageStudio.messages.maxRefsReached', { max: MAX_PENDING_REFS }))
       return
     }
-    const reader = new FileReader()
-    reader.onload = () => {
-      if (isUnmounted) return
-      const dataUrl = String(reader.result || '')
-      if (!dataUrl) return
+    const reading = readFileAsDataUrl(file).catch(() => {
+      if (!isUnmounted) {
+        appStore.showError(t('admin.imageStudio.messages.fileReadFailed', { name: file.name || 'image' }))
+      }
+      return ''
+    })
+    refIngestQueue = refIngestQueue.then(async () => {
+      const dataUrl = await reading
+      if (isUnmounted || !dataUrl) return
       if (pendingRefs.value.length >= MAX_PENDING_REFS) {
         appStore.showError(t('admin.imageStudio.messages.maxRefsReached', { max: MAX_PENDING_REFS }))
         return
@@ -2712,13 +2774,7 @@ function ingestImageFiles(files: FileList | File[]) {
         previewUrl: dataUrl,
         dataUrl
       })
-    }
-    reader.onerror = () => {
-      if (!isUnmounted) {
-        appStore.showError(t('admin.imageStudio.messages.fileReadFailed', { name: file.name || 'image' }))
-      }
-    }
-    reader.readAsDataURL(file)
+    })
   })
 }
 

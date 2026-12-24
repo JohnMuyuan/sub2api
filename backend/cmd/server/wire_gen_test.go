@@ -117,6 +117,7 @@ func TestProvideCleanup_WithMinimalDependencies_NoPanic(t *testing.T) {
 		nil, // pluginManager
 		nil, // cyberModeration
 		nil, // telegramMediaBot
+		nil, // imageStudio
 	)
 
 	require.NotPanics(t, func() {

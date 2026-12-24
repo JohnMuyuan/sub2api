@@ -173,6 +173,11 @@ type TelegramMediaBotService struct {
 	runCancel   context.CancelFunc
 	runWG       sync.WaitGroup
 	stopped     bool
+	// reloadMu keeps concurrent config saves from starting two poll loops.
+	reloadMu sync.Mutex
+
+	queueMu    sync.Mutex
+	chatQueues map[int64][]tgUpdate
 
 	stateMu      sync.Mutex
 	chatStates   map[int64]*tgChatState
@@ -365,6 +370,8 @@ func (s *TelegramMediaBotService) Stop() {
 }
 
 func (s *TelegramMediaBotService) Reload() {
+	s.reloadMu.Lock()
+	defer s.reloadMu.Unlock()
 	s.mu.Lock()
 	if s.stopped {
 		s.mu.Unlock()
@@ -428,25 +435,7 @@ func (s *TelegramMediaBotService) pollLoop(ctx context.Context, client *tgClient
 		s.runWG.Done()
 	}()
 
-	meCtx, meCancel := context.WithTimeout(ctx, 15*time.Second)
-	me, err := client.getMe(meCtx)
-	meCancel()
-	if err != nil {
-		s.setLastError(fmt.Sprintf("getMe failed: %v", err))
-		logger.LegacyPrintf("service.telegram_media_bot", "getMe failed: %v", err)
-	} else {
-		s.mu.Lock()
-		s.botUsername = me.Username
-		s.botName = me.FirstName
-		s.botID = me.ID
-		s.lastError = ""
-		s.mu.Unlock()
-		cmdCtx, cmdCancel := context.WithTimeout(ctx, 15*time.Second)
-		_ = client.setMyCommands(cmdCtx, defaultTelegramBotCommands())
-		cmdCancel()
-		logger.LegacyPrintf("service.telegram_media_bot", "started polling as @%s (id=%d)", me.Username, me.ID)
-	}
-
+	identified := s.identifyBot(ctx, client)
 	var offset int64
 	backoff := 2 * time.Second
 	for {
@@ -474,13 +463,75 @@ func (s *TelegramMediaBotService) pollLoop(ctx context.Context, client *tgClient
 		}
 		backoff = 2 * time.Second
 		s.setLastError("")
+		if !identified {
+			// Mentions and replies in groups only match once the identity is known.
+			identified = s.identifyBot(ctx, client)
+		}
 		for i := range updates {
 			u := updates[i]
 			if u.UpdateID >= offset {
 				offset = u.UpdateID + 1
 			}
-			go s.handleUpdate(ctx, client, u)
+			s.dispatchUpdate(ctx, client, u)
 		}
+	}
+}
+
+func (s *TelegramMediaBotService) identifyBot(ctx context.Context, client *tgClient) bool {
+	meCtx, meCancel := context.WithTimeout(ctx, 15*time.Second)
+	me, err := client.getMe(meCtx)
+	meCancel()
+	if err != nil {
+		s.setLastError(fmt.Sprintf("getMe failed: %v", err))
+		logger.LegacyPrintf("service.telegram_media_bot", "getMe failed: %v", err)
+		return false
+	}
+	s.mu.Lock()
+	s.botUsername = me.Username
+	s.botName = me.FirstName
+	s.botID = me.ID
+	s.lastError = ""
+	s.mu.Unlock()
+	cmdCtx, cmdCancel := context.WithTimeout(ctx, 15*time.Second)
+	_ = client.setMyCommands(cmdCtx, defaultTelegramBotCommands())
+	cmdCancel()
+	logger.LegacyPrintf("service.telegram_media_bot", "started polling as @%s (id=%d)", me.Username, me.ID)
+	return true
+}
+
+// dispatchUpdate handles messages of one chat strictly in arrival order, since
+// the order photos arrive in is the order prompts number them. Chats do not
+// wait for each other, and button presses never wait behind a message.
+func (s *TelegramMediaBotService) dispatchUpdate(ctx context.Context, client *tgClient, u tgUpdate) {
+	if u.CallbackQuery != nil || u.Message == nil {
+		go s.handleUpdate(ctx, client, u)
+		return
+	}
+	chatID := u.Message.Chat.ID
+	s.queueMu.Lock()
+	defer s.queueMu.Unlock()
+	if s.chatQueues == nil {
+		s.chatQueues = make(map[int64][]tgUpdate)
+	}
+	pending, busy := s.chatQueues[chatID]
+	s.chatQueues[chatID] = append(pending, u)
+	if !busy {
+		go s.drainChatQueue(ctx, client, chatID)
+	}
+}
+
+func (s *TelegramMediaBotService) drainChatQueue(ctx context.Context, client *tgClient, chatID int64) {
+	for {
+		s.queueMu.Lock()
+		pending := s.chatQueues[chatID]
+		if len(pending) == 0 {
+			delete(s.chatQueues, chatID)
+			s.queueMu.Unlock()
+			return
+		}
+		s.chatQueues[chatID] = pending[1:]
+		s.queueMu.Unlock()
+		s.handleUpdate(ctx, client, pending[0])
 	}
 }
 
@@ -678,8 +729,27 @@ func cloneTGChatState(st *tgChatState) *tgChatState {
 func (s *TelegramMediaBotService) getChatState(ctx context.Context, chatID int64) *tgChatState {
 	s.stateMu.Lock()
 	defer s.stateMu.Unlock()
+	return cloneTGChatState(s.chatStateLocked(ctx, chatID))
+}
+
+// updateChatState applies a change to the latest state. Use it instead of
+// getChatState followed by saveChatState whenever something slow happens in
+// between, or when the change adds to the state rather than replacing it.
+func (s *TelegramMediaBotService) updateChatState(ctx context.Context, chatID int64, change func(st *tgChatState)) *tgChatState {
+	s.stateMu.Lock()
+	st := cloneTGChatState(s.chatStateLocked(ctx, chatID))
+	change(st)
+	normalizeTGChatState(st)
+	s.chatStates[chatID] = st
+	result := cloneTGChatState(st)
+	s.stateMu.Unlock()
+	s.persistChatState(ctx, chatID, result)
+	return result
+}
+
+func (s *TelegramMediaBotService) chatStateLocked(ctx context.Context, chatID int64) *tgChatState {
 	if st, ok := s.chatStates[chatID]; ok {
-		return cloneTGChatState(st)
+		return st
 	}
 	st := s.defaultChatState()
 	if s.db != nil {
@@ -691,7 +761,7 @@ func (s *TelegramMediaBotService) getChatState(ctx context.Context, chatID int64
 	}
 	normalizeTGChatState(st)
 	s.chatStates[chatID] = st
-	return cloneTGChatState(st)
+	return st
 }
 
 func (s *TelegramMediaBotService) saveChatState(ctx context.Context, chatID int64, st *tgChatState) {
@@ -700,10 +770,14 @@ func (s *TelegramMediaBotService) saveChatState(ctx context.Context, chatID int6
 	s.stateMu.Lock()
 	s.chatStates[chatID] = cp
 	s.stateMu.Unlock()
+	s.persistChatState(ctx, chatID, cp)
+}
+
+func (s *TelegramMediaBotService) persistChatState(ctx context.Context, chatID int64, st *tgChatState) {
 	if s.db == nil {
 		return
 	}
-	raw, err := json.Marshal(cp)
+	raw, err := json.Marshal(st)
 	if err != nil {
 		return
 	}

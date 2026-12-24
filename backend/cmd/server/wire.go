@@ -33,6 +33,8 @@ type AppLifecycle struct {
 	// a retiring worker begins draining, while keeping request-serving dependencies
 	// (DB, Redis, usage/billing worker pools, audit sinks) alive until all streams end.
 	StopBackground func()
+	// WaitMediaTasks lets a retiring worker finish generations it already submitted.
+	WaitMediaTasks func(context.Context) error
 	Cleanup        func()
 }
 
@@ -170,6 +172,7 @@ func provideAppLifecycle(
 	pluginManager *service.PluginManager,
 	cyberModeration *service.ContentModerationService,
 	telegramMediaBot *service.TelegramMediaBotService,
+	imageStudio *service.AdminImageStudioService,
 ) *AppLifecycle {
 	if openAIGateway != nil {
 		openAIGateway.StartBPSWarmPool()
@@ -598,5 +601,9 @@ func provideAppLifecycle(
 			}
 		})
 	}
-	return &AppLifecycle{StopBackground: stopBackground, Cleanup: cleanup}
+	lifecycle := &AppLifecycle{StopBackground: stopBackground, Cleanup: cleanup}
+	if imageStudio != nil {
+		lifecycle.WaitMediaTasks = imageStudio.WaitActiveTasks
+	}
+	return lifecycle
 }

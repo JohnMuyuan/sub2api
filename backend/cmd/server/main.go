@@ -333,7 +333,13 @@ func runMainServer(rt *graceful.Runtime) {
 			rt.PrepareBlueGreenDrain(app.Server, sig)
 		}
 		app.ServerLifecycle.BeginDrain()
-		shutdownServerWithRequests(app.Server, cfg.Server, sig, stopBackground, app.ServerLifecycle.Wait)
+		waitRequests := app.ServerLifecycle.Wait
+		if sig.Mode == graceful.ModeBlueGreenDrain && app.Lifecycle != nil && app.Lifecycle.WaitMediaTasks != nil {
+			waitRequests = func(ctx context.Context) error {
+				return errors.Join(app.ServerLifecycle.Wait(ctx), app.Lifecycle.WaitMediaTasks(ctx))
+			}
+		}
+		shutdownServerWithRequests(app.Server, cfg.Server, sig, stopBackground, waitRequests)
 		log.Println("Server exited")
 	}
 }

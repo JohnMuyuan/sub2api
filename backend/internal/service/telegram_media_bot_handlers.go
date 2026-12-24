@@ -201,15 +201,18 @@ func (s *TelegramMediaBotService) handleMessage(ctx context.Context, client *tgC
 	}
 	prompt := strings.TrimSpace(cleanedText)
 	if fileID != "" && prompt == "" {
-		st := s.getChatState(ctx, chatID)
-		if len(st.StagedRefs) >= imageStudioMaxRefs {
+		added := false
+		st := s.updateChatState(ctx, chatID, func(st *tgChatState) {
+			if added = len(st.StagedRefs)+len(st.PresetKeys) < imageStudioMaxRefs; added {
+				st.StagedRefs = append(st.StagedRefs, tgStagedRef{Label: fileName, FileID: fileID, ThumbFileID: thumbID})
+			}
+		})
+		if !added {
 			_, _ = client.sendMessage(ctx, chatID, msg.MessageID, fmt.Sprintf("最多暂存 %d 张参考图，请先发送提示词或 /clearrefs。", imageStudioMaxRefs), nil)
 			return
 		}
-		st.StagedRefs = append(st.StagedRefs, tgStagedRef{Label: fileName, FileID: fileID, ThumbFileID: thumbID})
-		s.saveChatState(ctx, chatID, st)
 		_, _ = client.sendMessage(ctx, chatID, msg.MessageID,
-			fmt.Sprintf("📎 已暂存参考图（当前共 <b>%d</b> 张），直接发送提示词即可生成。", len(st.StagedRefs)+len(st.PresetKeys)),
+			fmt.Sprintf("📎 已暂存为 <b>图%d</b>，直接发送提示词即可生成。", len(st.StagedRefs)+len(st.PresetKeys)),
 			&tgInlineKeyboard{InlineKeyboard: [][]tgInlineButton{
 				{{Text: "👁️ 查看参考图", CallbackData: "tg:rf:0"}, {Text: "🗑️ 清空参考图", CallbackData: "tg:clrref"}},
 				{{Text: "⚙️ 参数设置", CallbackData: "tg:s:m"}},
@@ -290,22 +293,27 @@ func (s *TelegramMediaBotService) flushAlbum(ctx context.Context, client *tgClie
 	}
 	prompt := strings.TrimSpace(cleaned)
 	if prompt == "" {
-		st := s.getChatState(ctx, buf.chatID)
 		added := 0
-		for i, fid := range buf.fileIDs {
-			if len(st.StagedRefs) >= imageStudioMaxRefs {
-				break
+		st := s.updateChatState(ctx, buf.chatID, func(st *tgChatState) {
+			for i, fid := range buf.fileIDs {
+				if len(st.StagedRefs)+len(st.PresetKeys) >= imageStudioMaxRefs {
+					break
+				}
+				tid := ""
+				if i < len(buf.thumbIDs) {
+					tid = buf.thumbIDs[i]
+				}
+				st.StagedRefs = append(st.StagedRefs, tgStagedRef{Label: fmt.Sprintf("album_%d.jpg", i+1), FileID: fid, ThumbFileID: tid})
+				added++
 			}
-			tid := ""
-			if i < len(buf.thumbIDs) {
-				tid = buf.thumbIDs[i]
-			}
-			st.StagedRefs = append(st.StagedRefs, tgStagedRef{Label: fmt.Sprintf("album_%d.jpg", i+1), FileID: fid, ThumbFileID: tid})
-			added++
+		})
+		total := len(st.StagedRefs) + len(st.PresetKeys)
+		if added == 0 {
+			_, _ = client.sendMessage(ctx, buf.chatID, buf.firstMsg.MessageID, fmt.Sprintf("最多暂存 %d 张参考图，请先发送提示词或 /clearrefs。", imageStudioMaxRefs), nil)
+			return
 		}
-		s.saveChatState(ctx, buf.chatID, st)
 		_, _ = client.sendMessage(ctx, buf.chatID, buf.firstMsg.MessageID,
-			fmt.Sprintf("📎 已暂存相册 <b>%d</b> 张参考图（共 <b>%d</b> 张），直接发送提示词即可生成。", added, len(st.StagedRefs)+len(st.PresetKeys)),
+			fmt.Sprintf("📎 已暂存相册 <b>%d</b> 张参考图，按顺序为 <b>图%d</b> 至 <b>图%d</b>，直接发送提示词即可生成。", added, total-added+1, total),
 			&tgInlineKeyboard{InlineKeyboard: [][]tgInlineButton{
 				{{Text: "👁️ 查看参考图", CallbackData: "tg:rf:0"}, {Text: "🗑️ 清空参考图", CallbackData: "tg:clrref"}},
 				{{Text: "⚙️ 参数设置", CallbackData: "tg:s:m"}},
@@ -759,15 +767,20 @@ func (s *TelegramMediaBotService) startGeneration(ctx context.Context, client *t
 		return
 	}
 
-	refKeys := make([]string, 0)
-	refUploads := make([]ImageStudioUploadInput, 0)
+	// Save the resolved settings before the slow downloads below, so finishing
+	// does not overwrite buttons pressed or photos staged in the meantime.
+	s.saveChatState(ctx, chatID, st)
+	submitted := slices.Clone(st.StagedRefs)
+
+	// Same order as the /refs panel, so its numbers match "图N" in the prompt.
+	var refs []ImageStudioReferenceInput
 	addKey := func(k string) {
-		if k != "" && !slices.Contains(refKeys, k) && len(refKeys)+len(refUploads) < imageStudioMaxRefs {
-			refKeys = append(refKeys, k)
+		if k != "" && len(refs) < imageStudioMaxRefs && !slices.ContainsFunc(refs, func(r ImageStudioReferenceInput) bool { return r.AssetKey == k }) {
+			refs = append(refs, ImageStudioReferenceInput{AssetKey: k})
 		}
 	}
 	downloadAndAdd := func(fid, label string) error {
-		if len(refKeys)+len(refUploads) >= imageStudioMaxRefs {
+		if len(refs) >= imageStudioMaxRefs {
 			return nil
 		}
 		data, fname, dErr := client.downloadFile(ctx, fid)
@@ -777,7 +790,7 @@ func (s *TelegramMediaBotService) startGeneration(ctx context.Context, client *t
 		if label == "" {
 			label = fname
 		}
-		refUploads = append(refUploads, ImageStudioUploadInput{
+		refs = append(refs, ImageStudioReferenceInput{
 			Label:   label,
 			DataURL: "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(data),
 		})
@@ -821,21 +834,20 @@ func (s *TelegramMediaBotService) startGeneration(ctx context.Context, client *t
 
 	isVideo := st.MediaType == imageStudioMediaVideo
 	genIn := ImageStudioGenerateInput{
-		SessionID:          st.ActiveSessionID,
-		MediaType:          st.MediaType,
-		Prompt:             strings.TrimSpace(prompt),
-		RouteMode:          st.RouteMode,
-		GroupID:            st.GroupID,
-		AccountID:          st.AccountID,
-		Model:              model,
-		AspectRatio:        st.AspectRatio,
-		ImageSize:          st.ImageSize,
-		Duration:           st.VideoDuration,
-		InputFidelity:      st.InputFidelity,
-		Count:              st.ImageCount,
-		MultiTurn:          st.MultiTurn && !isVideo,
-		ReferenceAssetKeys: refKeys,
-		ReferenceUploads:   refUploads,
+		SessionID:     st.ActiveSessionID,
+		MediaType:     st.MediaType,
+		Prompt:        strings.TrimSpace(prompt),
+		RouteMode:     st.RouteMode,
+		GroupID:       st.GroupID,
+		AccountID:     st.AccountID,
+		Model:         model,
+		AspectRatio:   st.AspectRatio,
+		ImageSize:     st.ImageSize,
+		Duration:      st.VideoDuration,
+		InputFidelity: st.InputFidelity,
+		Count:         st.ImageCount,
+		MultiTurn:     st.MultiTurn && !isVideo,
+		References:    refs,
 	}
 	res, err := s.studioSvc.Generate(ctx, s.resolveActorUserID(ctx), genIn)
 	if err != nil {
@@ -843,9 +855,14 @@ func (s *TelegramMediaBotService) startGeneration(ctx context.Context, client *t
 		return
 	}
 
-	s.trackSession(st, res.Session.ID)
-	st.StagedRefs = nil
-	s.saveChatState(ctx, chatID, st)
+	st = s.updateChatState(ctx, chatID, func(latest *tgChatState) {
+		s.trackSession(latest, res.Session.ID)
+		if len(explicitRefKeys) > 0 {
+			return // A retry reuses its own references; keep what is staged.
+		}
+		// Photos staged while this request was being submitted belong to the next one.
+		latest.StagedRefs = slices.DeleteFunc(latest.StagedRefs, func(r tgStagedRef) bool { return slices.Contains(submitted, r) })
+	})
 
 	spec := formatTGSpec(res.Turn)
 	modeText := "🖼️ 图片"
@@ -853,6 +870,13 @@ func (s *TelegramMediaBotService) startGeneration(ctx context.Context, client *t
 	if isVideo {
 		modeText = "🎬 视频"
 		waitHint = "\n预计耗时 1–5 分钟，请稍候…"
+	}
+	if len(res.Turn.ReferenceAssets) > 1 {
+		names := make([]string, len(res.Turn.ReferenceAssets))
+		for i, ref := range res.Turn.ReferenceAssets {
+			names[i] = fmt.Sprintf("图%d %s", i+1, tgEsc(tgCleanInlineText(ref.Label, 16)))
+		}
+		waitHint = "\n参考图：" + strings.Join(names, " · ") + waitHint
 	}
 	statusText := fmt.Sprintf("⏳ 正在生成%s…\n模型：<code>%s</code>\n规格：<code>%s</code>\n路由：%s%s",
 		modeText, tgEsc(res.Turn.Model), tgEsc(spec), tgEsc(targetLabel), waitHint)

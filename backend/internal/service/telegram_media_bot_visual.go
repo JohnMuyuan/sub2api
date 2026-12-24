@@ -1216,18 +1216,19 @@ func (s *TelegramMediaBotService) showRefsPanel(ctx context.Context, client *tgC
 	slice := refs[start:end]
 
 	var b strings.Builder
-	fmt.Fprintf(&b, "<b>📎 当前参考图</b>（共 %d / %d 张）\n下次发送提示词时会附带以下素材；点击编号可单独移除：\n\n", len(refs), imageStudioMaxRefs)
+	fmt.Fprintf(&b, "<b>📎 当前参考图</b>（共 %d / %d 张）\n下次发送提示词时会按此顺序附带，提示词里可直接写“图1”“图一”；点击编号可单独移除：\n\n", len(refs), imageStudioMaxRefs)
 	tiles := make([]tgCollageTile, 0, len(slice))
 	idxButtons := make([]tgInlineButton, 0, len(slice))
 	hasImg := false
 
 	for i, r := range slice {
-		slot := i + 1
+		// Numbered across pages: this is the number the prompt refers to.
+		slot := start + i + 1
 		source := "📎 暂存"
 		if r.Kind == "p" {
 			source = "⭐ 预设"
 		}
-		fmt.Fprintf(&b, "<b>[%d]</b> %s · %s\n", slot, source, tgEsc(r.Label))
+		fmt.Fprintf(&b, "<b>图%d</b> %s · %s\n", slot, source, tgEsc(r.Label))
 
 		tile := tgCollageTile{Label: fmt.Sprintf("%d", slot)}
 		if r.LocalKey != "" && s.studioSvc != nil {
