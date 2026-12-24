@@ -1,6 +1,7 @@
 <template>
   <AppLayout>
     <div ref="readingRoot" class="min-w-0 space-y-5">
+      <UpstreamPools :user-id="auth.user?.id" />
       <SmartOpsPageHeader :title="t('priorityScheduling.title')" :description="t('priorityScheduling.description')">
         <template #badges>
           <NewFeatureBadge :notice-id="NEW_FEATURE_NOTICES.priorityAccountPerformance" :user-id="auth.user?.id" />
@@ -167,6 +168,7 @@
 </template>
 <script setup lang="ts">
 import { getSiteTimeZone } from '@/utils/siteTimezone'
+import UpstreamPools from '@/components/admin/operations/UpstreamPools.vue'
 import { nextTick, computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAuthStore } from '@/stores/auth'

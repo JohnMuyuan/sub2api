@@ -36,6 +36,8 @@ type UpdateSettingsRequest struct {
 	PrismBrowserAPIKey                string                           `json:"prism_browser_api_key"`
 	// 注册设置
 	RegistrationEnabled                 bool                         `json:"registration_enabled"`
+	EmailCodeProtectionRevision         *string                      `json:"email_code_protection_revision"`
+	EmailCodeProtection                 json.RawMessage              `json:"email_code_protection"`
 	LoginRateLimitEnabled               *bool                        `json:"login_rate_limit_enabled"`      // 省略=保持现值
 	RegistrationIPLimitEnabled          *bool                        `json:"registration_ip_limit_enabled"` // 省略=保持现值
 	EmailVerifyEnabled                  bool                         `json:"email_verify_enabled"`
@@ -383,6 +385,7 @@ type UpdateSettingsRequest struct {
 	GrokDefaultBaseURLMode               *string `json:"grok_default_base_url_mode"`
 	GrokVideoSourceURLEnabled            *bool   `json:"grok_video_source_url_enabled"`
 	OpenAI409OmitEncryptedHistoryEnabled *bool   `json:"openai_409_omit_encrypted_history_enabled"`
+	OpenAISameUserContinuationEnabled    *bool   `json:"openai_same_user_continuation_enabled"`
 	OpenAI400OmitEncryptedHistoryEnabled *bool   `json:"openai_400_omit_encrypted_history_enabled"`
 
 	// Available Channels feature switch (user-facing)
@@ -698,7 +701,13 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		return
 	}
 
-	// 安全开关的请求字段为指针：省略字段=保持现值，避免旧客户端/脚本
+	// totp_enabled 是值类型。省略时持久化层会跳过该键，审计也应使用原值，
+	// 避免将未提交的零值误报为关闭 TOTP。
+	if _, keep := omitted[service.SettingKeyTotpEnabled]; keep {
+		req.TotpEnabled = previousSettings.TotpEnabled
+	}
+
+	// 其余安全开关的请求字段为指针：省略字段=保持现值，避免旧客户端/脚本
 	// 用不含新字段的全量 payload 保存设置时把安全开关静默重置。
 	sessionBindingEnabled := previousSettings.SessionBindingEnabled
 	if req.SessionBindingEnabled != nil {
@@ -707,6 +716,22 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 	stepUpEnabled := previousSettings.StepUpEnabled
 	if req.StepUpEnabled != nil {
 		stepUpEnabled = *req.StepUpEnabled
+	}
+	emailCodeProtection := previousSettings.EmailCodeProtection
+	if len(req.EmailCodeProtection) > 0 {
+		if string(req.EmailCodeProtection) == "null" || json.Unmarshal(req.EmailCodeProtection, &emailCodeProtection) != nil {
+			response.BadRequest(c, "email_code_protection must be a settings object")
+			return
+		}
+		if err := emailCodeProtection.Validate(); err != nil {
+			response.BadRequest(c, err.Error())
+			return
+		}
+		revision := previousSettings.EmailCodeProtectionRevision()
+		if (req.EmailCodeProtectionRevision == nil && revision != "0") || (req.EmailCodeProtectionRevision != nil && *req.EmailCodeProtectionRevision != revision) {
+			response.ErrorFrom(c, service.ErrEmailCodeProtectionChanged)
+			return
+		}
 	}
 	loginRateLimitEnabled := previousSettings.LoginRateLimitEnabled
 	if req.LoginRateLimitEnabled != nil {
@@ -1815,6 +1840,7 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		AccountSchedulingThresholds: req.AccountSchedulingThresholds,
 
 		RegistrationEnabled:                 req.RegistrationEnabled,
+		EmailCodeProtection:                 emailCodeProtection,
 		LoginRateLimitEnabled:               loginRateLimitEnabled,
 		RegistrationIPLimitEnabled:          registrationIPLimitEnabled,
 		PrismBrowserEnabled:                 req.PrismBrowserEnabled,
@@ -2530,6 +2556,12 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 			}
 			return previousSettings.OpenAI409OmitEncryptedHistoryEnabled
 		}(),
+		OpenAISameUserContinuationEnabled: func() bool {
+			if req.OpenAISameUserContinuationEnabled != nil {
+				return *req.OpenAISameUserContinuationEnabled
+			}
+			return previousSettings.OpenAISameUserContinuationEnabled
+		}(),
 		OpenAI400OmitEncryptedHistoryEnabled: func() bool {
 			if req.OpenAI400OmitEncryptedHistoryEnabled != nil {
 				return *req.OpenAI400OmitEncryptedHistoryEnabled
@@ -2739,7 +2771,7 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		},
 		ForceEmailOnThirdPartySignup: boolValueOrDefault(req.ForceEmailOnThirdPartySignup, previousAuthSourceDefaults.ForceEmailOnThirdPartySignup),
 	}
-	if err := h.settingService.UpdateSettingsWithAuthSourceDefaultsOmitting(c.Request.Context(), settings, authSourceDefaults, omitted); err != nil {
+	if err := h.settingService.UpdateSettingsWithAuthSourceDefaultsOmitting(c.Request.Context(), settings, authSourceDefaults, omitted, previousSettings); err != nil {
 		response.ErrorFrom(c, err)
 		return
 	}
@@ -2830,6 +2862,8 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 
 	payload := dto.SystemSettings{
 		RegistrationEnabled:                                    updatedSettings.RegistrationEnabled,
+		EmailCodeProtectionRevision:                            updatedSettings.EmailCodeProtectionRevision(),
+		EmailCodeProtection:                                    updatedSettings.EmailCodeProtection,
 		LoginRateLimitEnabled:                                  updatedSettings.LoginRateLimitEnabled,
 		RegistrationIPLimitEnabled:                             updatedSettings.RegistrationIPLimitEnabled,
 		PrismBrowserEnabled:                                    updatedSettings.PrismBrowserEnabled,
@@ -3109,6 +3143,7 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		GrokDefaultBaseURLMode:               updatedSettings.GrokDefaultBaseURLMode,
 		GrokVideoSourceURLEnabled:            updatedSettings.GrokVideoSourceURLEnabled,
 		OpenAI409OmitEncryptedHistoryEnabled: updatedSettings.OpenAI409OmitEncryptedHistoryEnabled,
+		OpenAISameUserContinuationEnabled:    updatedSettings.OpenAISameUserContinuationEnabled,
 		OpenAI400OmitEncryptedHistoryEnabled: updatedSettings.OpenAI400OmitEncryptedHistoryEnabled,
 
 		AvailableChannelsEnabled:         updatedSettings.AvailableChannelsEnabled,

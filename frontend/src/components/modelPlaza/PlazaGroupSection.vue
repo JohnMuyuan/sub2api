@@ -16,7 +16,7 @@
           :peak-start="group.peak_start"
           :peak-end="group.peak_end"
           :peak-rate-multiplier="group.peak_rate_multiplier"
-          always-show-rate
+          :show-rate="!statusOnly" always-show-rate
         />
         <span
           v-if="group.is_exclusive"
@@ -33,13 +33,13 @@
         </span>
         <div class="ml-auto flex shrink-0 items-center gap-2">
           <span
-            v-if="!sitePricesOnly"
+            v-if="!sitePricesOnly && !statusOnly"
             class="rounded-md bg-gray-100 px-2 py-0.5 font-mono text-xs tabular-nums text-gray-600 dark:bg-dark-800 dark:text-dark-300"
           >
             {{ t('modelPlaza.groupModelsCount', { count: group.models.length }) }}
           </span>
           <button
-            v-if="performanceEnabled" type="button" data-plaza-performance
+            v-if="performanceEnabled || statusOnly" type="button" data-plaza-performance
             :aria-expanded="showPerformance" :aria-label="t('modelPlaza.performance.open', { group: group.name })"
             class="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-primary-500/20 px-2.5 py-1.5 text-xs font-medium text-primary-700 hover:bg-primary-50 aria-expanded:bg-primary-50 dark:text-primary-300 dark:hover:bg-primary-500/10 dark:aria-expanded:bg-primary-500/10"
             @click="showPerformance = !showPerformance"
@@ -50,18 +50,18 @@
           </button>
         </div>
       </div>
-      <p v-if="group.description" class="mt-2 text-sm text-gray-500 dark:text-dark-400">
+      <p v-if="!statusOnly && group.description" class="mt-2 text-sm text-gray-500 dark:text-dark-400">
         {{ group.description }}
       </p>
       <p
-        v-if="peakNote"
+        v-if="!statusOnly && peakNote"
         class="mt-1.5 inline-flex items-center gap-1 text-xs text-amber-600 dark:text-amber-400"
       >
         <Icon name="clock" size="xs" class="h-3 w-3" />
         {{ peakNote }}
       </p>
       <p
-        v-if="longContextNote"
+        v-if="!statusOnly && longContextNote"
         class="mt-1.5 flex items-center gap-1 text-xs text-gray-500 dark:text-dark-400"
       >
         <Icon name="infoCircle" size="xs" class="h-3 w-3" />
@@ -70,12 +70,12 @@
     </header>
 
     <PlazaPerformancePanel
-      v-if="performanceEnabled && showPerformance" :group-id="group.id"
+      v-if="(performanceEnabled || statusOnly) && showPerformance && group.models.length > 0" :group-id="group.id"
       :model="group.models[0]"
     />
 
     <!-- 模型价格表(桌面端/表格模式)与移动端自适应卡片视图 -->
-    <div>
+    <div v-if="!statusOnly">
       <template v-if="group.models.length > 0">
         <div :class="sitePricesOnly ? '' : tableWrapClass">
           <PlazaModelPricingTable
@@ -108,7 +108,7 @@
 <script lang="ts">
 import { defineAsyncComponent } from 'vue'
 
-// All expanded groups share one lazy import when the drawer opens.
+// All expanded groups share one lazy import on first visit to the status tab.
 const PlazaPerformancePanel = defineAsyncComponent(() => import('./PlazaPerformancePanel.vue'))
 </script>
 
@@ -129,6 +129,7 @@ import { useAppStore } from '@/stores/app'
 const props = withDefaults(
   defineProps<{
     performanceEnabled?: boolean
+    statusOnly?: boolean
     group: ModelPlazaGroup
     priceDisplay?: PlazaPriceDisplay
     tokenUnit?: '1K' | '1M'

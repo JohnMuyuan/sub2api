@@ -246,6 +246,9 @@ type OpenAIUsage struct {
 	cacheReadMediaObserved      bool
 	InputTokens                 int `json:"input_tokens"`
 	ImageInputTokens            int `json:"image_input_tokens,omitempty"`
+	AudioInputTokens            int `json:"audio_input_tokens,omitempty"`
+	AudioCacheReadTokens        int `json:"audio_cache_read_tokens,omitempty"`
+	AudioOutputTokens           int `json:"audio_output_tokens,omitempty"`
 	ImageCacheReadTokens        int `json:"image_cache_read_tokens,omitempty"`
 	OutputTokens                int `json:"output_tokens"`
 	CacheCreation30mInputTokens int `json:"cache_creation_30m_input_tokens,omitempty"`
@@ -264,6 +267,9 @@ type OpenAIUsage struct {
 	BillingServiceTier    string `json:"-"`
 	HasBillingServiceTier bool   `json:"-"`
 
+	audioInputTokensPresent         bool
+	audioCacheReadTokensPresent     bool
+	audioOutputTokensPresent        bool
 	cacheCreationInputTokensPresent bool
 }
 
@@ -562,6 +568,7 @@ var ErrNoAvailableCompactAccounts = errors.New("no available accounts support /r
 type OpenAIGatewayService struct {
 	agentMessageRecovery    openAIAgentRecoveryState
 	groupAntiDistillation   *GroupAntiDistillationService
+	accountAntiDistillation *AccountAntiDistillationService
 	smartProtocolHistory    openAISmartProtocolHistory
 	requestTimezoneEgress   openAIRequestTimezoneEgress
 	requestTimezoneProber   ProxyExitInfoProber
@@ -644,6 +651,7 @@ type OpenAIGatewayService struct {
 	openaiVideoStore               *openaivideo.Store
 	openaiVideoOptInCache          openAIVideoGroupOptInCache
 	mediaCapabilities              openAIMediaCapabilityCache
+	openaiVideoToolSupportCache    openAIVideoToolSupportCache
 	openaiProxyStreamCircuit       *openAIProxyStreamCircuit
 	openaiProxyStreamFailOpenLogAt atomic.Int64
 
@@ -659,6 +667,7 @@ type OpenAIGatewayService struct {
 	openAITurnAdmissionCache            openAITurnAdmissionLocalCache
 	openaiWSRetryMetrics                openAIWSRetryMetrics
 	responseHeaderFilter                *responseheaders.CompiledHeaderFilter
+	azureResponseHeaderFilter           *responseheaders.CompiledHeaderFilter
 	codexSnapshotThrottle               *accountWriteThrottle
 	codexSnapshotMu                     sync.Mutex
 	codexSnapshotClosed                 bool
@@ -774,6 +783,9 @@ func NewOpenAIGatewayService(
 		liveAttestation:       liveattestation.NewProvider(),
 		liveAttestationCipher: newLiveAttestationCipher(cfg),
 		responseHeaderFilter:  compileResponseHeaderFilter(cfg),
+
+		azureResponseHeaderFilter: compileOpenAIAzureResponseHeaderFilter(cfg),
+
 		codexSnapshotThrottle: newAccountWriteThrottle(openAICodexSnapshotPersistMinInterval),
 		openaiModelTransient:  newOpenAIAccountModelTransientState(openAIModelTransientDefaultMax),
 

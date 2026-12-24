@@ -291,6 +291,7 @@ type CreateGroupInput struct {
 	ImagePrice1K       *float64
 	ImagePrice2K       *float64
 	ImagePrice4K       *float64
+	ImagePrice8K       *float64
 	VideoPrice480P     *float64
 	VideoPrice720P     *float64
 	VideoPrice1080P    *float64
@@ -383,6 +384,7 @@ type UpdateGroupInput struct {
 	ImagePrice1K       *float64
 	ImagePrice2K       *float64
 	ImagePrice4K       *float64
+	ImagePrice8K       *float64
 	VideoPrice480P     *float64
 	VideoPrice720P     *float64
 	VideoPrice1080P    *float64
@@ -449,6 +451,7 @@ const (
 )
 
 type CreateAccountInput struct {
+	StreamOnly               *bool
 	InitialProxyIDs          []int64                       `json:"-"` // Server-owned, create-only pool selection.
 	InitialAPIKeyDisposition *OAuthAPIKeyDispositionConfig `json:"-"`
 	ProxyMode                string                        // 受限写入在验权后选择代理。
@@ -490,6 +493,7 @@ type ShadowOptions struct {
 }
 
 type UpdateAccountInput struct {
+	StreamOnly          *bool
 	UpstreamGroupGuard  *UpstreamGroupSyncGuard
 	ProxyMode           string // 受限写入在验权后选择代理。
 	Platform            string // Empty preserves the existing platform.

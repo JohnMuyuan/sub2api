@@ -23,3 +23,7 @@ Dockerfile text eol=lf
 
 # Keep the personal README during automated upstream merges.
 /README.md merge=keep-custom-readme
+
+# ModelTrace verifies the exact embedded bytes against its pinned manifest.
+backend/internal/pkg/modeltrace/data/unified_bank.json text eol=lf
+backend/internal/pkg/modeltrace/data/shared_detector.bin binary

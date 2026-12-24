@@ -732,7 +732,14 @@ const descriptionHtml = computed(() => {
   return DOMPurify.sanitize(marked.parse(md) as string)
 })
 
-const rawGroups = computed(() => props.response?.groups ?? [])
+// Models the operator marked hidden never reach the filters, stats, or lists.
+const rawGroups = computed(() =>
+  (props.response?.groups ?? []).flatMap((group) => {
+    if (!group.models.some((model) => model.profile?.status === 'hidden')) return [group]
+    const models = group.models.filter((model) => model.profile?.status !== 'hidden')
+    return models.length ? [{ ...group, models }] : []
+  })
+)
 const overview = computed(() => buildPlazaOverviewStats(rawGroups.value))
 
 watch(
@@ -831,7 +838,9 @@ const filteredGroups = computed(() => {
                 (m) =>
                   m.name.toLowerCase().includes(q) ||
                   platformLabel(m.platform).toLowerCase().includes(q) ||
-                  m.platform.toLowerCase().includes(q)
+                  m.platform.toLowerCase().includes(q) ||
+                  [m.profile?.display_name, m.provider, ...(m.profile?.tags ?? []), ...(m.profile?.endpoints ?? [])]
+                    .some((value) => value?.toLowerCase().includes(q))
               )
         }
       })

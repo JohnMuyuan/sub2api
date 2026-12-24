@@ -431,6 +431,20 @@ export function deriveWeChatConnectStoredMode(
   return normalizeWeChatConnectMode(legacyMode);
 }
 
+export interface EmailCodeProtection {
+  enabled: boolean;
+  window_minutes: number;
+  ip_max: number;
+  user_max: number;
+  email_max: number;
+  ip_distinct_max: number;
+  user_distinct_max: number;
+  cooldown_seconds: number;
+  user_block_minutes: number;
+  shared_per_minute: number;
+  reserve_per_minute: number;
+}
+
 /**
  * System settings interface
  */
@@ -441,6 +455,8 @@ export interface SystemSettings {
 	prism_browser_api_key_configured: boolean;
   // Registration settings
   registration_enabled: boolean;
+  email_code_protection_revision?: string;
+  email_code_protection?: EmailCodeProtection;
   login_rate_limit_enabled: boolean;
   registration_ip_limit_enabled: boolean;
   email_verify_enabled: boolean;
@@ -656,6 +672,7 @@ export interface SystemSettings {
   grok_default_base_url_mode: string;
   grok_video_source_url_enabled: boolean;
   openai_409_omit_encrypted_history_enabled: boolean;
+  openai_same_user_continuation_enabled: boolean;
   openai_400_omit_encrypted_history_enabled: boolean;
 
   // Per-platform account auto-pause thresholds (100 = disabled)
@@ -876,6 +893,8 @@ export interface UpdateSettingsRequest {
 	prism_browser_base_url?: string;
 	prism_browser_api_key?: string;
   registration_enabled?: boolean;
+  email_code_protection_revision?: string;
+  email_code_protection?: Partial<EmailCodeProtection>;
   login_rate_limit_enabled?: boolean;
   registration_ip_limit_enabled?: boolean;
   email_verify_enabled?: boolean;
@@ -1071,6 +1090,7 @@ export interface UpdateSettingsRequest {
   grok_default_base_url_mode?: string;
   grok_video_source_url_enabled?: boolean;
   openai_409_omit_encrypted_history_enabled?: boolean;
+  openai_same_user_continuation_enabled?: boolean;
   openai_400_omit_encrypted_history_enabled?: boolean;
   account_scheduling_thresholds?: AccountSchedulingThresholdsMap;
   enable_identity_patch?: boolean;
@@ -1712,6 +1732,8 @@ export interface OpenAIFastPolicySettings {
  * Beta policy rule interface
  */
 export interface BetaPolicyRule {
+  allow_account_ids?: number[];
+  allow_group_ids?: number[];
   beta_token: string;
   action: "pass" | "filter" | "block";
   scope: "all" | "oauth" | "apikey" | "bedrock";
@@ -1757,7 +1779,7 @@ export async function updateBetaPolicySettings(
 // --- Web Search Emulation Config ---
 
 export interface WebSearchProviderConfig {
-  type: "brave" | "tavily" | "deepseek" | "exa";
+  type: "brave" | "tavily" | "deepseek" | "exa" | "searchapi";
   api_key: string;
   api_key_configured: boolean;
   quota_limit: number | null;

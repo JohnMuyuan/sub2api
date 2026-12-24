@@ -52,7 +52,7 @@ func TestProvideCleanup_WithMinimalDependencies_NoPanic(t *testing.T) {
 	opsSystemLogSinkSvc := service.NewOpsSystemLogSink(nil)
 	accountPerformanceSvc := service.NewAccountPerformanceService(nil)
 
-	cleanup := provideCleanup(
+	appLifecycle := provideAppLifecycle(
 		nil, // provider refresh worker
 		nil, // QQ community worker
 		nil, // auto credit email worker
@@ -116,9 +116,11 @@ func TestProvideCleanup_WithMinimalDependencies_NoPanic(t *testing.T) {
 		nil, // promptAudit
 		nil, // pluginManager
 		nil, // cyberModeration
+		nil, // telegramMediaBot
 	)
 
 	require.NotPanics(t, func() {
-		cleanup()
+		appLifecycle.Cleanup()
+		appLifecycle.Cleanup() // idempotent across drain + final cleanup
 	})
 }

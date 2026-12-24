@@ -460,6 +460,7 @@ func TestAPIContracts(t *testing.T) {
 						"image_price_1k": null,
 						"image_price_2k": null,
 						"image_price_4k": null,
+						"image_price_8k": null,
 						"video_price_480p": null,
 						"video_price_720p": null,
 						"video_price_1080p": null,
@@ -813,6 +814,20 @@ func TestAPIContracts(t *testing.T) {
 				"data": {
 					"registration_enabled": true,
 					"login_rate_limit_enabled": true,
+					"email_code_protection_revision": "0",
+					"email_code_protection": {
+						"enabled": false,
+						"window_minutes": 10,
+						"ip_max": 20,
+						"user_max": 8,
+						"email_max": 4,
+						"ip_distinct_max": 8,
+						"user_distinct_max": 4,
+						"cooldown_seconds": 60,
+						"user_block_minutes": 15,
+						"shared_per_minute": 60,
+						"reserve_per_minute": 5
+					},
 					"registration_ip_limit_enabled": true,
 					"email_verify_enabled": false,
 					"registration_email_suffix_whitelist": [],
@@ -1023,6 +1038,7 @@ func TestAPIContracts(t *testing.T) {
 					"grok_video_source_url_enabled": false,
 					"openai_400_omit_encrypted_history_enabled": false,
 					"openai_409_omit_encrypted_history_enabled": false,
+					"openai_same_user_continuation_enabled": false,
 					"grok_cross_client_model_map_enabled": true,
 					"purchase_subscription_enabled": false,
 					"purchase_subscription_url": "",
@@ -1165,7 +1181,21 @@ func TestAPIContracts(t *testing.T) {
 					"support_ticket_config": {
 						"categories": ["账户与充值", "API 使用问题", "模型与渠道", "建议与反馈", "其他"],
 						"max_open_per_user": 5,
-						"notice": ""
+						"notice": "",
+						"min_account_age_days": 7,
+						"min_total_recharge": 500,
+						"max_message_chars": 10000,
+						"max_pending_user_messages": 5,
+						"violation_limit": 3,
+						"violation_window_hours": 24,
+						"temp_ban_hours": 24,
+						"attachment_max_size_mb": 5,
+						"attachment_max_per_message": 4,
+						"ai_review": {
+							"enabled": false,
+							"group_id": 0,
+							"model": ""
+						}
 					},
 					"prism_browser_enabled": false,
 					"prism_browser_base_url": "http://127.0.0.1:8319/v1",
@@ -1245,6 +1275,20 @@ func TestAPIContracts(t *testing.T) {
 				"data": {
 					"registration_enabled": true,
 					"login_rate_limit_enabled": true,
+					"email_code_protection_revision": "0",
+					"email_code_protection": {
+						"enabled": false,
+						"window_minutes": 10,
+						"ip_max": 20,
+						"user_max": 8,
+						"email_max": 4,
+						"ip_distinct_max": 8,
+						"user_distinct_max": 4,
+						"cooldown_seconds": 60,
+						"user_block_minutes": 15,
+						"shared_per_minute": 60,
+						"reserve_per_minute": 5
+					},
 					"registration_ip_limit_enabled": true,
 					"email_verify_enabled": false,
 					"registration_email_suffix_whitelist": [],
@@ -1367,6 +1411,7 @@ func TestAPIContracts(t *testing.T) {
 					"grok_video_source_url_enabled": false,
 					"openai_400_omit_encrypted_history_enabled": false,
 					"openai_409_omit_encrypted_history_enabled": false,
+					"openai_same_user_continuation_enabled": false,
 					"grok_cross_client_model_map_enabled": true,
 					"purchase_subscription_enabled": false,
 					"purchase_subscription_url": "",
@@ -1561,7 +1606,21 @@ func TestAPIContracts(t *testing.T) {
 					"support_ticket_config": {
 						"categories": ["账户与充值", "API 使用问题", "模型与渠道", "建议与反馈", "其他"],
 						"max_open_per_user": 5,
-						"notice": ""
+						"notice": "",
+						"min_account_age_days": 7,
+						"min_total_recharge": 500,
+						"max_message_chars": 10000,
+						"max_pending_user_messages": 5,
+						"violation_limit": 3,
+						"violation_window_hours": 24,
+						"temp_ban_hours": 24,
+						"attachment_max_size_mb": 5,
+						"attachment_max_per_message": 4,
+						"ai_review": {
+							"enabled": false,
+							"group_id": 0,
+							"model": ""
+						}
 					},
 					"prism_browser_enabled": false,
 					"prism_browser_base_url": "http://127.0.0.1:8319/v1",
