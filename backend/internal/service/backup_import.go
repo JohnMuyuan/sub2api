@@ -138,10 +138,10 @@ type backupSQLSafetyGuard struct {
 	lineBuf       bytes.Buffer
 	inCopyData    bool
 	inSingleQuote bool
+	inEscapeQuote bool // the open single-quoted string is E'...'
 	inDoubleQuote bool
 	blockComment  int
 	dollarTag     string
-	prevByte      byte
 }
 
 func newBackupSQLSafetyGuard() *backupSQLSafetyGuard {
@@ -202,8 +202,9 @@ func (g *backupSQLSafetyGuard) checkLine(raw string) error {
 	if g.inCopyData {
 		if line == `\.` {
 			g.inCopyData = false
+			return nil
 		}
-		return nil
+		return checkCopyDataLine(line)
 	}
 	trimmed := strings.TrimSpace(line)
 	if !g.inSingleQuote && !g.inDoubleQuote && g.blockComment == 0 && g.dollarTag == "" {
@@ -241,9 +242,23 @@ func (g *backupSQLSafetyGuard) checkLine(raw string) error {
 			continue
 		}
 		if g.inSingleQuote {
-			if ch == '\\' && i+1 < len(line) {
-				// Skip escaped character inside E'...' strings.
-				i++
+			if ch == '\\' {
+				if g.inEscapeQuote {
+					i++ // The backslash escapes the next character.
+					continue
+				}
+				// In a plain '...' string a backslash is literal, unless the script
+				// turns standard_conforming_strings off. The two readings disagree
+				// about where the string ends only for a backslash before a quote,
+				// and that disagreement can hide a meta-command, so reject it.
+				run := i
+				for run < len(line) && line[run] == '\\' {
+					run++
+				}
+				if (run-i)%2 == 1 && run < len(line) && line[run] == '\'' {
+					return errors.New("database.sql contains an ambiguous backslash before a quote")
+				}
+				i = run - 1
 				continue
 			}
 			if ch == '\'' {
@@ -251,7 +266,7 @@ func (g *backupSQLSafetyGuard) checkLine(raw string) error {
 					i++
 					continue
 				}
-				g.inSingleQuote = false
+				g.inSingleQuote, g.inEscapeQuote = false, false
 			}
 			continue
 		}
@@ -278,6 +293,7 @@ func (g *backupSQLSafetyGuard) checkLine(raw string) error {
 		}
 		if ch == '\'' {
 			g.inSingleQuote = true
+			g.inEscapeQuote = i > 0 && (line[i-1] == 'e' || line[i-1] == 'E') && (i == 1 || !isSQLIdentifierByte(line[i-2]))
 			continue
 		}
 		if ch == '"' {
@@ -303,6 +319,27 @@ func (g *backupSQLSafetyGuard) checkLine(raw string) error {
 		}
 	}
 	return nil
+}
+
+// checkCopyDataLine accepts only the escapes pg_dump writes in COPY data. psql may
+// still be reading SQL here (for example when the COPY line continued an open
+// statement); no psql command that runs programs or touches files starts with one
+// of these characters.
+func checkCopyDataLine(line string) error {
+	for {
+		i := strings.IndexByte(line, '\\')
+		if i < 0 {
+			return nil
+		}
+		if i+1 >= len(line) || strings.IndexByte(`bfnrtvN\`, line[i+1]) < 0 {
+			return errors.New("database.sql contains an unexpected escape in COPY data")
+		}
+		line = line[i+2:]
+	}
+}
+
+func isSQLIdentifierByte(c byte) bool {
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '$' || c >= 0x80
 }
 
 func parseSQLDollarTag(s string) (string, bool) {

@@ -161,8 +161,8 @@ func TestBackupImportRejectsDisallowedPsqlMetaCommands(t *testing.T) {
 			"\\restrict AbCd1234xyz",
 			"SET statement_timeout = 0;",
 			"COPY public.notes (id, body) FROM stdin;",
-			"1\t\\! literal backslash inside COPY row",
-			"2\t\\i /not/a/command",
+			"1\t\\\\! literal backslash inside COPY row",
+			"2\t\\\\i /not/a/command",
 			"\\.",
 			"\\unrestrict AbCd1234xyz",
 			"",
@@ -173,4 +173,34 @@ func TestBackupImportRejectsDisallowedPsqlMetaCommands(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, record.Portable)
 	})
+}
+
+func TestBackupSQLGuard(t *testing.T) {
+	check := func(sql string) error {
+		guard := newBackupSQLSafetyGuard()
+		if _, err := guard.Write([]byte(sql)); err != nil {
+			return err
+		}
+		return guard.Flush()
+	}
+	for name, sql := range map[string]string{
+		"pg_dump output": "\\restrict abc123\nSET standard_conforming_strings = on;\n" +
+			"COPY public.t (a, b) FROM stdin;\nC:\\\\dir\\tx\\nnext\t\\N\n\\.\n" +
+			"ALTER TABLE t ADD CHECK (a ~ '^\\d+\\\\$');\nSELECT E'it\\'s', E'\\\\';\n\\unrestrict abc123\n",
+		"function body": "CREATE FUNCTION f() RETURNS text AS $_$ SELECT '\\' $_$ LANGUAGE sql;\n",
+	} {
+		require.NoError(t, check(sql), name)
+	}
+	for name, sql := range map[string]string{
+		"plain command":                      "\\! id\n",
+		"inline command":                     "SELECT 1 \\g | id\n",
+		"backslash is literal in '...'":      "SELECT '\\'; \\! id '\n",
+		"backslash escapes when turned off":  "SELECT '\\'' \\! id '\n",
+		"identifier ending in e is not E''":  "SELECT 1 AS typee'\\'; \\! id '\n",
+		"COPY words continue a statement":    "SELECT 1 AS\nCOPY  FROM STDIN;\n\\! id\n",
+		"COPY after a semicolon in parens":   "CREATE RULE r AS ON INSERT TO t DO (SELECT 1;\nCOPY t FROM STDIN;\nx \\! id\n",
+		"output redirect hidden as COPY row": "COPY t FROM STDIN;\nx\t\\o /tmp/x\n",
+	} {
+		require.Error(t, check(sql), name)
+	}
 }
