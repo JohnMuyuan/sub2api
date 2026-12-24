@@ -904,6 +904,8 @@
             :candidates="createModelAllowlistCandidates"
             :platform="createForm.platform"
             :loading="createModelAllowlistLoading"
+            :unavailable="createAllowlistUnavailable"
+            @retry="loadModelAllowlistCandidates('create', 0, createForm.platform)"
           />
         </div>
 
@@ -2517,6 +2519,8 @@
             :candidates="editModelAllowlistCandidates"
             :platform="editForm.platform"
             :loading="editModelAllowlistLoading"
+            :unavailable="editAllowlistUnavailable"
+            @retry="loadModelAllowlistCandidates('edit', editingGroup?.id ?? 0, editForm.platform)"
           />
         </div>
 
@@ -5073,6 +5077,8 @@ const editModelAllowlistModels = ref<string[]>([]);
 const editModelAllowlistCandidates = ref<string[]>([]);
 const createModelAllowlistLoading = ref(false);
 const editModelAllowlistLoading = ref(false);
+const createAllowlistUnavailable = ref(false);
+const editAllowlistUnavailable = ref(false);
 type ReasoningEffortPolicyFieldsExpose = {
   validate: () => boolean;
   resetValidation: () => void;
@@ -5383,6 +5389,7 @@ const removeEditRoutingRule = (rule: ModelRoutingRule) => {
 const resetCreateModelAllowlist = () => {
   modelAllowlistCandidatesTracker.invalidate("create");
   createModelAllowlistLoading.value = false;
+  createAllowlistUnavailable.value = false;
   createModelAllowlistEnabled.value = false;
   createModelAllowlistModels.value = [];
   createModelAllowlistCandidates.value = [];
@@ -5391,6 +5398,7 @@ const resetCreateModelAllowlist = () => {
 const resetEditModelAllowlist = (config?: { enabled?: boolean; models?: string[] } | null) => {
   modelAllowlistCandidatesTracker.invalidate("edit");
   editModelAllowlistLoading.value = false;
+  editAllowlistUnavailable.value = false;
   editModelAllowlistEnabled.value = config?.enabled ?? false;
   editModelAllowlistModels.value = [...(config?.models ?? [])];
   editModelAllowlistCandidates.value = [];
@@ -5410,7 +5418,9 @@ const loadModelAllowlistCandidates = async (
       : editModelAllowlistCandidates;
   const loadingRef =
     mode === "create" ? createModelAllowlistLoading : editModelAllowlistLoading;
+  const unavailable = mode === "create" ? createAllowlistUnavailable : editAllowlistUnavailable;
   loadingRef.value = true;
+  unavailable.value = false;
   try {
     const models = await adminAPI.groups.getModelAllowlistCandidates(groupID, platform);
     if (!modelAllowlistCandidatesTracker.isCurrent(requestID, request)) {
@@ -5421,6 +5431,7 @@ const loadModelAllowlistCandidates = async (
     if (!modelAllowlistCandidatesTracker.isCurrent(requestID, request)) {
       return;
     }
+    unavailable.value = true;
     candidatesRef.value = [];
     console.error("Error loading group models list candidates:", error);
   } finally {

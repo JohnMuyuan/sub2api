@@ -84,7 +84,7 @@ async function mountPage() {
   await pageDOM().get('[data-testid="batch-upstream-start"]').trigger('click')
   await flushPromises()
   expect(calls).toEqual([41, 42])
-  await pageDOM().get('button[aria-label="Close modal"]').trigger('click')
+  await pageDOM().get('button.modal-close').trigger('click')
   await flushPromises()
   expect(view.getComponent(BulkEditAccountModal).props('show')).toBe(false)
   for (const id of [41, 42, 43]) await view.get(`[data-account-id="${id}"] input`).setValue(false)

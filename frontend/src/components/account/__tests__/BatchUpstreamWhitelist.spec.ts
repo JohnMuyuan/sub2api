@@ -298,7 +298,7 @@ describe('batch upstream whitelist', () => {
     await w.get(start).trigger('click')
     await flushPromises()
     expect(calls).toEqual([41, 42])
-    await w.get('button[aria-label="Close modal"]').trigger('click')
+    await w.get('button.modal-close').trigger('click')
     expect(w.emitted('close')).toHaveLength(1)
     await w.setProps({ show: false, accountIds: [82] })
     releases.get(41)!()

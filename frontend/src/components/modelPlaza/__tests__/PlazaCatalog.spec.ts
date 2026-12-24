@@ -216,7 +216,7 @@ describe('Model Plaza group performance', () => {
     await flushPromises()
     expect(wrapper.findAll('[data-performance-panel]')).toHaveLength(2)
 
-    await wrapper.get('button[aria-label="Close modal"]').trigger('click')
+    await wrapper.get('button.modal-close').trigger('click')
     expect(wrapper.find('[role=dialog]').exists()).toBe(false)
     await open()
     await flushPromises()
@@ -559,7 +559,7 @@ describe('Model Plaza V2', () => {
       expect(row.text()).toContain(output)
     }
     expect(dialog.find('.plaza-pricing-table').exists()).toBe(false)
-    await dialog.get('button[aria-label="Close modal"]').trigger('click')
+    await dialog.get('button.modal-close').trigger('click')
     await wrapper.get('button[aria-label="查看 missing 的分组价格"]').trigger('click')
     await flushPromises()
     const missing = wrapper.get('[role=dialog] [data-plaza-default]').text()

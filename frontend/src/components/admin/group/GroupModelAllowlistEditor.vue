@@ -44,6 +44,17 @@
     </p>
 
     <div v-if="!showModeToggle || enabled" class="space-y-3">
+      <p
+        v-if="unavailable"
+        role="alert"
+        data-testid="group-allowlist-unavailable"
+        class="flex flex-wrap items-center gap-2 text-xs text-amber-700 dark:text-amber-400"
+      >
+        {{ t('admin.groups.modelAllowlist.unavailable') }}
+        <button type="button" class="font-medium underline" :disabled="loading" @click="emit('retry')">
+          {{ t('admin.groups.modelAllowlist.retry') }}
+        </button>
+      </p>
       <!-- Multi-select Dropdown Box (matching ModelWhitelistSelector) -->
       <div
         ref="dropdownContainerRef"
@@ -311,6 +322,7 @@ const props = withDefaults(defineProps<{
   platform?: string
   platforms?: string[]
   loading?: boolean
+  unavailable?: boolean
   showHeader?: boolean
   showModeToggle?: boolean
   showOrderControls?: boolean
@@ -319,6 +331,7 @@ const props = withDefaults(defineProps<{
 }>(), {
   candidates: () => [],
   loading: false,
+  unavailable: false,
   showHeader: true,
   showModeToggle: true,
   showOrderControls: true,
@@ -327,6 +340,7 @@ const props = withDefaults(defineProps<{
 const emit = defineEmits<{
   'update:enabled': [value: boolean]
   'update:models': [value: string[]]
+  retry: []
 }>()
 
 const { t } = useI18n()
