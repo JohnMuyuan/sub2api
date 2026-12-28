@@ -157,7 +157,9 @@ func (s *GatewayService) ForwardAsResponses(
 		if err != nil {
 			return nil, fmt.Errorf("build upstream request: %w", err)
 		}
-		resp, err = s.doClaudeRequest(c, account, upstreamReq, proxyURL, s.tlsFPProfileService.ResolveTLSProfile(account))
+		resp, err = sendWithFailover(upstreamReq, account, func(req *http.Request) (*http.Response, error) {
+			return s.doClaudeRequest(c, account, req, proxyURL, s.tlsFPProfileService.ResolveTLSProfile(account))
+		})
 		s.rateLimitService.observeQualityResponse(upstreamReq.Context(), account, resp, err)
 		if err != nil {
 			if resp != nil && resp.Body != nil {

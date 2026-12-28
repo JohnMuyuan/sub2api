@@ -851,6 +851,7 @@ export interface SystemSettings {
   subscription_enabled: boolean;
   api_key_multi_group_enabled?: boolean;
   api_key_group_quality_routing_enabled?: boolean;
+  api_key_group_failover_enabled?: boolean;
   public_transit_enabled: boolean;
   public_transit_page_enabled: boolean;
 
@@ -882,9 +883,11 @@ export interface SystemSettings {
   usage_show_cache_rate: boolean;
   usage_show_cache_rate_to_users: boolean;
   usage_show_upstream_response_model_to_users: boolean;
+  sidebar_hidden_menu_items?: string[];
   smart_ops_hidden_menu_items: string[];
   admin_sidebar_hidden_items?: string[];
   user_sidebar_hidden_items?: string[];
+  paofu_ops_enabled?: boolean;
   request_capture_enabled: boolean;
   request_capture_quota_mib: number;
   request_capture_retention_days: number;
@@ -1241,6 +1244,7 @@ export interface UpdateSettingsRequest {
   subscription_enabled?: boolean;
   api_key_multi_group_enabled?: boolean;
   api_key_group_quality_routing_enabled?: boolean;
+  api_key_group_failover_enabled?: boolean;
   public_transit_enabled?: boolean;
   public_transit_page_enabled?: boolean;
 
@@ -1271,9 +1275,11 @@ export interface UpdateSettingsRequest {
   usage_show_cache_rate?: boolean;
   usage_show_cache_rate_to_users?: boolean;
   usage_show_upstream_response_model_to_users?: boolean;
+  sidebar_hidden_menu_items?: string[];
   smart_ops_hidden_menu_items?: string[];
   admin_sidebar_hidden_items?: string[];
   user_sidebar_hidden_items?: string[];
+  paofu_ops_enabled?: boolean;
   request_capture_enabled?: boolean;
   request_capture_quota_mib?: number;
   request_capture_retention_days?: number;
@@ -1664,6 +1670,33 @@ export async function updateOpenAIResponseHeaderTimeoutSettings(
   return data;
 }
 
+// ==================== Request failover ====================
+
+/** When a request moves to another account, and how long it may stay silent. */
+export interface RequestFailoverSettings {
+  enabled: boolean;
+  first_output_seconds: number;
+  high_effort_first_output_seconds: number;
+  max_timeout_switches: number;
+}
+
+export async function getRequestFailoverSettings(): Promise<RequestFailoverSettings> {
+  const { data } = await apiClient.get<RequestFailoverSettings>(
+    "/admin/settings/request-failover",
+  );
+  return data;
+}
+
+export async function updateRequestFailoverSettings(
+  settings: RequestFailoverSettings,
+): Promise<RequestFailoverSettings> {
+  const { data } = await apiClient.put<RequestFailoverSettings>(
+    "/admin/settings/request-failover",
+    settings,
+  );
+  return data;
+}
+
 export type OpenAIWebSocketIngressMode = "auto" | "enabled" | "disabled";
 
 export interface OpenAIWebSocketIngressSettings {
@@ -1905,6 +1938,8 @@ export const settingsAPI = {
   updateStreamTimeoutSettings,
   getOpenAIResponseHeaderTimeoutSettings,
   updateOpenAIResponseHeaderTimeoutSettings,
+  getRequestFailoverSettings,
+  updateRequestFailoverSettings,
   getOpenAIWebSocketIngressSettings,
   updateOpenAIWebSocketIngressSettings,
   getAccountPerformanceSettings,
